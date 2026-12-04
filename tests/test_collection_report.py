@@ -169,7 +169,7 @@ def test_sort_control_defaults_to_artist():
     assert '<select id="sort"' in page
     assert '<option value="artist" selected>Artist</option>' in page
     assert '<option value="title">Album</option>' in page
-    assert 'aria-label="Reverse sort direction">A→Z</button>' in page
+    assert 'aria-label="A→Z. Reverse sort direction">A→Z</button>' in page
 
 
 def test_cards_carry_sort_keys():
@@ -197,7 +197,7 @@ def test_date_added_option_appears_only_when_a_source_supplies_one():
 
     with_dates = render_html(_report(_match(_item(date_added="2026-09-05T11:39:34-07:00"))))
     assert '<option value="added" selected>Date added</option>' in with_dates
-    assert 'aria-label="Reverse sort direction">Newest</button>' in with_dates
+    assert 'aria-label="Newest. Reverse sort direction">Newest</button>' in with_dates
 
 
 def test_year_option_appears_only_when_a_source_supplies_one():

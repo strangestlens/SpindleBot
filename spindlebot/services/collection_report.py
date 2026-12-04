@@ -166,7 +166,9 @@ function resort() {
 }
 
 function syncDirLabel() {
-  sortDir.textContent = DIR_LABEL[sortKey][sortDesc ? 1 : 0];
+  const label = DIR_LABEL[sortKey][sortDesc ? 1 : 0];
+  sortDir.textContent = label;
+  sortDir.setAttribute('aria-label', `${label}. Reverse sort direction`);
 }
 
 function apply() {
@@ -478,7 +480,8 @@ def render_html(
     direction_label = "Newest" if has_dates else "A→Z"
     sort_html = (
         '<select id="sort" aria-label="Sort by">' + options + "</select>"
-        '<button id="sort-dir" aria-label="Reverse sort direction">'
+        '<button id="sort-dir" aria-label="' + direction_label
+        + '. Reverse sort direction">'
         + direction_label + '</button>'
     )
 

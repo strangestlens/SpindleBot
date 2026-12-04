@@ -73,6 +73,14 @@ Replacing "library = whatever is at known paths" with a **SpindleBot-owned SQLit
 
 **Workflow:** one feature branch per phase off latest `main`; sub-tasks are ordered commits on that branch (each green); push + open a PR only when asked; PRs squash-merge to `main`; `git pull` main before the next branch.
 
+**Copilot review:** after opening a PR, wait for Copilot's review and account for
+every comment. Fix findings that warrant changes, reply with the outcome, and
+resolve the thread. If a change is unwarranted, explain why and resolve it. For
+independent work that can wait until after merge, create a linked GitHub issue
+with acceptance criteria, link it in the thread, and follow up after merge.
+After review fixes, check the new head's CI and request another Copilot review;
+finish only when the review is complete and every Copilot thread is handled.
+
 **Branch naming:** use the conventional-commit style — `feat/<the-feature>`, `fix/<the-fix>`, `docs/<what>`, `chore/<what>`, `ci/<what>`, `refactor/<what>`. Do **not** use the auto-generated `claude/<random-words>-<hash>` form; if a tool creates a branch with that name, rename it before pushing. The point is that a branch name says what the work is, so `git branch` and the worktree list stay readable.
 
 ## Current file map
