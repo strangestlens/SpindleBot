@@ -162,6 +162,95 @@ def test_search_haystack_is_lowercased():
     assert 'data-search="slint spiderland' in page
 
 
+# ── sorting ───────────────────────────────────────────────────────────────────
+
+def test_sort_control_defaults_to_artist():
+    page = render_html(_report(_match(_item())))
+    assert '<select id="sort"' in page
+    assert '<option value="artist" selected>Artist</option>' in page
+    assert '<option value="title">Album</option>' in page
+    assert 'aria-label="A→Z. Reverse sort direction">A→Z</button>' in page
+
+
+def test_cards_carry_sort_keys():
+    page = render_html(_report(_match(
+        _item(artist="Slint", title="Spiderland", year=1991,
+              date_added="2026-09-05T11:39:34-07:00")
+    )))
+    assert 'data-artist="slint"' in page
+    assert 'data-title="spiderland"' in page
+    assert 'data-year="1991"' in page
+    assert 'data-added="2026-09-05T11:39:34-07:00"' in page
+
+
+def test_absent_sort_keys_render_empty_not_none():
+    """An empty attribute is the "no value" signal the comparator reads; the
+    string "None" would sort as a real date."""
+    page = render_html(_report(_match(_item())))
+    assert 'data-year=""' in page
+    assert 'data-added=""' in page
+    assert 'data-added-utc=""' in page
+
+
+@pytest.mark.parametrize("stamp", [
+    "2026-02-30T00:00:00Z", "2026-02-29T00:00:00Z",
+    "2026-04-31T00:00:00Z", "2026-13-01T00:00:00Z", "not-a-date",
+])
+def test_impossible_or_invalid_added_dates_have_no_sort_timestamp(stamp):
+    page = render_html(_report(_match(_item(date_added=stamp))))
+    assert 'data-added-utc=""' in page
+
+
+def test_added_sort_timestamp_accounts_for_offsets_and_valid_leap_days():
+    def timestamp(value):
+        page = render_html(_report(_match(_item(date_added=value))))
+        return int(re.search(r'data-added-utc="([^"]+)"', page).group(1))
+
+    assert timestamp("2026-11-01T01:10:00-05:00") > timestamp("2026-11-01T01:50:00-04:00")
+    assert timestamp("2024-02-29T00:00:00Z") < timestamp("2024-03-01T00:00:00Z")
+    assert timestamp("1970-01-01") == 0
+
+
+def test_date_added_option_appears_only_when_a_source_supplies_one():
+    without = render_html(_report(_match(_item())))
+    assert '<option value="added">' not in without
+
+    with_dates = render_html(_report(_match(_item(date_added="2026-09-05T11:39:34-07:00"))))
+    assert '<option value="added" selected>Date added</option>' in with_dates
+    assert 'aria-label="Newest. Reverse sort direction">Newest</button>' in with_dates
+
+
+def test_year_option_appears_only_when_a_source_supplies_one():
+    assert '<option value="year">' not in render_html(_report(_match(_item())))
+    assert '<option value="year">Year</option>' in render_html(
+        _report(_match(_item(year=1991)))
+    )
+
+
+def test_date_added_is_shown_on_the_card_without_the_clock_time():
+    page = render_html(_report(_match(
+        _item(year=1991, date_added="2026-09-05T11:39:34-07:00")
+    )))
+    sub = re.search(r'<div class="sub">(.*?)</div>', page).group(1)
+    assert sub == "1991 · cd · added 2026-09-05"
+
+
+def test_date_added_cannot_inject_html_or_card_attributes():
+    stamp = '\" onmouseover=\"alert(1)\"><script>alert(2)</script>'
+    page = render_html(_report(_match(_item(date_added=stamp))))
+    assert '<script>alert(2)</script>' not in page
+    assert 'data-added="&quot; onmouseover=&quot;alert(1)&quot;&gt;' in page
+
+
+def test_default_dom_order_is_the_order_the_report_was_built_in():
+    """Undated collections retain the report's artist/title order."""
+    page = render_html(_report(
+        _match(_item(artist="Aphex Twin", title="Drukqs")),
+        _match(_item(artist="Boards of Canada", title="Geogaddi")),
+    ))
+    assert page.index("Drukqs") < page.index("Geogaddi")
+
+
 # ── escaping and URL safety ───────────────────────────────────────────────────
 
 def test_text_is_escaped():

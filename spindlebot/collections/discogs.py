@@ -162,6 +162,7 @@ def to_item(release: dict) -> CollectionItem | None:
         title_alts=_title_alts(title),
         url=f"https://www.discogs.com/release/{release_id}",
         thumb_url=thumb,
+        date_added=(release.get("date_added") or "").strip() or None,
     )
 
 

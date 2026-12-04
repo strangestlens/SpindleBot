@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import html
 import time
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from spindlebot.core.collection_match import MatchStatus
@@ -40,6 +41,15 @@ body {
   font-family: ui-monospace, monospace;
 }
 #search::placeholder { color: #5c6b7a; }
+#sort {
+  background: #0d1b2a; border: 1px solid #0f3460; border-radius: 6px;
+  color: #e0e0e0; font-size: 12px; padding: 7px 10px;
+  font-family: ui-monospace, monospace;
+}
+/* Fixed width so flipping "A→Z"/"Z→A" or "Newest"/"Oldest" doesn't shove the
+   toolbar around under the cursor that just clicked it. */
+#sort-dir { min-width: 84px; font-family: ui-monospace, monospace;
+            font-size: 11.5px; padding: 7px 10px; }
 button {
   padding: 7px 16px; border: none; border-radius: 6px; font-size: 13px;
   font-weight: 500; cursor: pointer; transition: opacity .15s;
@@ -102,7 +112,65 @@ const cards = Array.from(document.querySelectorAll('.card'));
 const tabs = Array.from(document.querySelectorAll('button[data-status]'));
 const search = document.getElementById('search');
 const empty = document.getElementById('empty');
+const grid = document.getElementById('grid');
+const sortSelect = document.getElementById('sort');
+const sortDir = document.getElementById('sort-dir');
 let status = 'missing';
+let sortKey = sortSelect.value;
+let sortDesc = sortKey === 'added';
+
+// Text keys sort A→Z by default; dates and years are far more useful newest-first.
+const DESC_BY_DEFAULT = {added: true, year: true};
+const DIR_LABEL = {
+  artist: ['A→Z', 'Z→A'], title: ['A→Z', 'Z→A'],
+  added: ['Oldest', 'Newest'], year: ['Oldest', 'Newest'],
+};
+const collator = new Intl.Collator(undefined, {numeric: true, sensitivity: 'base'});
+
+function byArtist(a, b) {
+  return collator.compare(a.dataset.artist, b.dataset.artist)
+      || collator.compare(a.dataset.title, b.dataset.title);
+}
+
+function byTitle(a, b) {
+  return collator.compare(a.dataset.title, b.dataset.title)
+      || collator.compare(a.dataset.artist, b.dataset.artist);
+}
+
+function numeric(card) {
+  // The renderer validates calendar dates and normalizes UTC offsets. Browser
+  // Date.parse would silently normalize impossible dates such as February 30.
+  const raw = sortKey === 'added' ? card.dataset.addedUtc : card.dataset.year;
+  if (!raw) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
+function compare(a, b) {
+  const dir = sortDesc ? -1 : 1;
+  if (sortKey === 'artist') return byArtist(a, b) * dir;
+  if (sortKey === 'title') return byTitle(a, b) * dir;
+  const av = numeric(a), bv = numeric(b);
+  // Blanks sink to the bottom in BOTH directions. Flipping to "oldest first"
+  // and getting a screenful of undated rows first would bury the answer.
+  if (av === null || bv === null) {
+    if (av === bv) return byArtist(a, b);
+    return av === null ? 1 : -1;
+  }
+  return av === bv ? byArtist(a, b) : (av - bv) * dir;
+}
+
+function resort() {
+  const fragment = document.createDocumentFragment();
+  for (const card of cards.slice().sort(compare)) fragment.appendChild(card);
+  grid.appendChild(fragment);
+}
+
+function syncDirLabel() {
+  const label = DIR_LABEL[sortKey][sortDesc ? 1 : 0];
+  sortDir.textContent = label;
+  sortDir.setAttribute('aria-label', `${label}. Reverse sort direction`);
+}
 
 function apply() {
   const q = search.value.trim().toLowerCase();
@@ -125,6 +193,24 @@ for (const tab of tabs) {
   });
 }
 search.addEventListener('input', apply);
+
+sortSelect.addEventListener('change', () => {
+  sortKey = sortSelect.value;
+  sortDesc = !!DESC_BY_DEFAULT[sortKey];
+  syncDirLabel();
+  resort();
+});
+
+sortDir.addEventListener('click', () => {
+  sortDesc = !sortDesc;
+  syncDirLabel();
+  resort();
+});
+
+// Keep the server's artist order for undated collections; dated collections
+// open with the newest additions first.
+syncDirLabel();
+if (sortKey !== 'artist') resort();
 apply();
 """
 
@@ -252,6 +338,24 @@ def _status_slug(match) -> str:
     return "ignored" if match.ignored else match.status.value
 
 
+def _date_added_timestamp(value: str | None) -> str:
+    """Validated epoch milliseconds for sorting; unknown/invalid dates are blank.
+
+    Offset-free fixture dates use UTC so exported reports sort the same way on
+    every machine. datetime rejects impossible calendar dates rather than
+    rolling them into the following month as JavaScript's Date.parse can do.
+    """
+    if not value:
+        return ""
+    try:
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return str(int(stamp.timestamp() * 1000))
+    except (ValueError, OverflowError, OSError):
+        return ""
+
+
 def _card(match, *, interactive: bool = False) -> str:
     item = match.item
     e = html.escape
@@ -267,6 +371,10 @@ def _card(match, *, interactive: bool = False) -> str:
     bits.extend(sorted(m.value for m in item.media))
     if item.catno:
         bits.append(item.catno)
+    # Just the date half of the ISO stamp — sorting by "date added" is no use if
+    # you can't see the dates you're sorting by, but the clock time is noise.
+    if item.date_added:
+        bits.append(f"added {item.date_added[:10]}")
     sub = e(" · ".join(bits))
 
     near = ""
@@ -280,6 +388,13 @@ def _card(match, *, interactive: bool = False) -> str:
     link = f'<div><a href="{e(url, quote=True)}" target="_blank" rel="noopener noreferrer">{e(item.source)} ↗</a></div>' if url else ""
 
     haystack = e(f"{item.artist} {item.title} {item.year or ''}".lower(), quote=True)
+    # Sort keys live on the card so ordering is a DOM reshuffle, not a refetch.
+    # Precomputed rather than inlined: escaped quotes inside an f-string
+    # expression are 3.12+, and 3.11 is the floor (same reason as _tab below).
+    sort_artist = e(item.artist.casefold(), quote=True)
+    sort_title = e(item.title.casefold(), quote=True)
+    year_attr = str(item.year) if item.year else ""
+    added_attr = e(item.date_added, quote=True) if item.date_added else ""
     act = ""
     if interactive:
         # Owned albums have no ignore affordance — ignoring one is meaningless
@@ -292,6 +407,11 @@ def _card(match, *, interactive: bool = False) -> str:
         f'data-id="{e(item.source_id, quote=True)}" '
         f'data-key="{e(item.key, quote=True)}" '
         f'data-verdict="{match.status.value}" '
+        f'data-artist="{sort_artist}" '
+        f'data-title="{sort_title}" '
+        f'data-year="{year_attr}" '
+        f'data-added="{added_attr}" '
+        f'data-added-utc="{_date_added_timestamp(item.date_added)}" '
         f'data-search="{haystack}">{img}'
         f'<div class="body">'
         f'<div class="artist">{e(item.artist)}</div>'
@@ -362,6 +482,29 @@ def render_html(
     order = [s for s in ("missing", "uncertain", "owned", "ignored") if _shown(s)]
     tabs = "".join(_tab(s) for s in order) + '<button data-status="all">All</button>'
 
+    # A sort option that can't order anything is worse than one that isn't
+    # offered: date_added and year are source-dependent, and a hand-written
+    # fixture shelf usually carries neither.
+    has_dates = any(m.item.date_added for m in report.matches)
+    default_sort = "added" if has_dates else "artist"
+    sort_options = [("artist", "Artist"), ("title", "Album")]
+    if has_dates:
+        sort_options.append(("added", "Date added"))
+    if any(m.item.year for m in report.matches):
+        sort_options.append(("year", "Year"))
+    options = "".join(
+        '<option value="' + value + '"'
+        + (" selected" if value == default_sort else "") + ">" + label + "</option>"
+        for value, label in sort_options
+    )
+    direction_label = "Newest" if has_dates else "A→Z"
+    sort_html = (
+        '<select id="sort" aria-label="Sort by">' + options + "</select>"
+        '<button id="sort-dir" aria-label="' + direction_label
+        + '. Reverse sort direction">'
+        + direction_label + '</button>'
+    )
+
     cards = "".join(_card(m, interactive=interactive) for m in report.matches)
     page_css = CSS + (INTERACTIVE_CSS if interactive else "")
     page_js = JS + (INTERACTIVE_JS if interactive else "")
@@ -388,6 +531,7 @@ def render_html(
     <div id="tabs">{tabs}</div>
     <input id="search" type="search" placeholder="filter artist or title…"
            autocomplete="off">
+    {sort_html}
   </div>
 </div>
 <div id="summary">{stats}</div>

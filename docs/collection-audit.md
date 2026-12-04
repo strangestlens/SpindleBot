@@ -120,9 +120,19 @@ python3 -m spindlebot collection-audit --html ~/Desktop/collection.html
 
 Writes a single self-contained page — inline CSS and JS, no server, no build
 step — styled to match [`lrc-editor`](lyrics.md#lrc-editor--visual-timestamp-editor).
-Cover thumbnails, status tabs, and a live text filter. The header names which
+Cover thumbnails, status tabs, a live text filter, and a sort control (artist,
+album, date added, year — with a direction toggle). The header names which
 library indexes answered, same as the CLI. The only network requests it makes
 are for the cover images; everything else works offline.
+
+Sorting is client-side and works in the exported page too: the rows carry their
+own sort keys, so reordering never refetches. When added dates are available,
+the page opens with **Date added → Newest**, using the date each release entered
+your collection rather than its release year. "Date added" and "Year" are only
+offered when the collection source supplies them — Discogs does; a hand-written
+fixture shelf usually doesn't. Rows with missing or invalid dates sort last in
+both directions. Calendar dates are validated before sorting, and UTC offsets
+are respected; offset-free fixture dates use UTC.
 
 The exported page is inert: unlike `collection-browser` it has no server behind
 it, so it ships without the ignore controls rather than with dead buttons.
