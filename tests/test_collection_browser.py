@@ -26,7 +26,8 @@ ROOT = Path(__file__).resolve().parent.parent
 def shelf(tmp_path):
     path = tmp_path / "shelf.json"
     path.write_text(json.dumps([
-        {"id": "1", "artist": "Beck", "title": "Sea Change"},
+        {"id": "1", "artist": "Beck", "title": "Sea Change",
+         "date_added": "2026-12-01T13:00:00-05:00"},
         {"id": "2", "artist": "Mastodon", "title": "The Hunter"},
         {"id": "3", "artist": "Radiohead", "title": "OK Computer"},
     ]))
@@ -211,6 +212,12 @@ def test_audit_json_shape(browser):
     assert payload["counts"]["owned"] == 1
     assert {i["title"] for i in payload["items"]} == {
         "Sea Change", "The Hunter", "OK Computer",
+    }
+    dates = {i["title"]: i["date_added"] for i in payload["items"]}
+    assert dates == {
+        "Sea Change": "2026-12-01T13:00:00-05:00",
+        "The Hunter": None,
+        "OK Computer": None,
     }
 
 

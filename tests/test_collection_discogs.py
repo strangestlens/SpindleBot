@@ -110,6 +110,23 @@ def test_placeholder_catno_is_dropped():
     assert items_[0].catno is None
 
 
+def test_date_added_is_carried_through_verbatim(releases, items):
+    """The report orders by acquisition date; the transformer must not reshape
+    the source's stamp (it carries a UTC offset the browser needs to parse)."""
+    by_id = {str(r["id"]): r["date_added"] for r in releases}
+    assert by_id
+    for item in items.values():
+        assert item.date_added == by_id[item.source_id]
+
+
+def test_missing_date_added_becomes_none():
+    items_ = to_items([{
+        "id": 1,
+        "basic_information": {"title": "T", "artists": [{"name": "A"}]},
+    }])
+    assert items_[0].date_added is None
+
+
 def test_unusable_rows_are_skipped():
     assert to_items([{"id": 1, "basic_information": {"title": ""}}]) == []
     assert to_items([{"basic_information": {"title": "No id"}}]) == []

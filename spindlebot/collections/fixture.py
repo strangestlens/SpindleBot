@@ -77,6 +77,7 @@ def to_items(rows: list[dict], *, source: str = "fixture") -> list[CollectionIte
             mb_release_id=(str(row["mb_release_id"]) if row.get("mb_release_id") else None),
             url=(str(row["url"]) if row.get("url") else None),
             thumb_url=(str(row["thumb_url"]) if row.get("thumb_url") else None),
+            date_added=(str(row["date_added"]) if row.get("date_added") else None),
         ))
     return items
 
