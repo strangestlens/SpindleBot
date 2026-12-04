@@ -189,6 +189,26 @@ def test_absent_sort_keys_render_empty_not_none():
     page = render_html(_report(_match(_item())))
     assert 'data-year=""' in page
     assert 'data-added=""' in page
+    assert 'data-added-utc=""' in page
+
+
+@pytest.mark.parametrize("stamp", [
+    "2026-02-30T00:00:00Z", "2026-02-29T00:00:00Z",
+    "2026-04-31T00:00:00Z", "2026-13-01T00:00:00Z", "not-a-date",
+])
+def test_impossible_or_invalid_added_dates_have_no_sort_timestamp(stamp):
+    page = render_html(_report(_match(_item(date_added=stamp))))
+    assert 'data-added-utc=""' in page
+
+
+def test_added_sort_timestamp_accounts_for_offsets_and_valid_leap_days():
+    def timestamp(value):
+        page = render_html(_report(_match(_item(date_added=value))))
+        return int(re.search(r'data-added-utc="([^"]+)"', page).group(1))
+
+    assert timestamp("2026-11-01T01:10:00-05:00") > timestamp("2026-11-01T01:50:00-04:00")
+    assert timestamp("2024-02-29T00:00:00Z") < timestamp("2024-03-01T00:00:00Z")
+    assert timestamp("1970-01-01") == 0
 
 
 def test_date_added_option_appears_only_when_a_source_supplies_one():

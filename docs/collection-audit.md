@@ -130,7 +130,9 @@ own sort keys, so reordering never refetches. When added dates are available,
 the page opens with **Date added → Newest**, using the date each release entered
 your collection rather than its release year. "Date added" and "Year" are only
 offered when the collection source supplies them — Discogs does; a hand-written
-fixture shelf usually doesn't. Rows with no date sort last in both directions.
+fixture shelf usually doesn't. Rows with missing or invalid dates sort last in
+both directions. Calendar dates are validated before sorting, and UTC offsets
+are respected; offset-free fixture dates use UTC.
 
 The exported page is inert: unlike `collection-browser` it has no server behind
 it, so it ships without the ignore controls rather than with dead buttons.

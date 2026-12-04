@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import html
 import time
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from spindlebot.core.collection_match import MatchStatus
@@ -137,11 +138,11 @@ function byTitle(a, b) {
 }
 
 function numeric(card) {
-  // Date.parse, not a string compare: date_added carries a UTC offset, and two
-  // releases added a minute apart across a DST boundary sort backwards as text.
-  const raw = sortKey === 'added' ? card.dataset.added : card.dataset.year;
+  // The renderer validates calendar dates and normalizes UTC offsets. Browser
+  // Date.parse would silently normalize impossible dates such as February 30.
+  const raw = sortKey === 'added' ? card.dataset.addedUtc : card.dataset.year;
   if (!raw) return null;
-  const value = sortKey === 'added' ? Date.parse(raw) : Number(raw);
+  const value = Number(raw);
   return Number.isFinite(value) ? value : null;
 }
 
@@ -337,6 +338,24 @@ def _status_slug(match) -> str:
     return "ignored" if match.ignored else match.status.value
 
 
+def _date_added_timestamp(value: str | None) -> str:
+    """Validated epoch milliseconds for sorting; unknown/invalid dates are blank.
+
+    Offset-free fixture dates use UTC so exported reports sort the same way on
+    every machine. datetime rejects impossible calendar dates rather than
+    rolling them into the following month as JavaScript's Date.parse can do.
+    """
+    if not value:
+        return ""
+    try:
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return str(int(stamp.timestamp() * 1000))
+    except (ValueError, OverflowError, OSError):
+        return ""
+
+
 def _card(match, *, interactive: bool = False) -> str:
     item = match.item
     e = html.escape
@@ -392,6 +411,7 @@ def _card(match, *, interactive: bool = False) -> str:
         f'data-title="{sort_title}" '
         f'data-year="{year_attr}" '
         f'data-added="{added_attr}" '
+        f'data-added-utc="{_date_added_timestamp(item.date_added)}" '
         f'data-search="{haystack}">{img}'
         f'<div class="body">'
         f'<div class="artist">{e(item.artist)}</div>'
