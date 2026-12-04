@@ -1391,6 +1391,30 @@ def test_unsuccessful_xld_report_never_imports_or_syncs(tmp_path, report, tracks
     assert log_contains(cfg, "keeping files in Import")
 
 
+@pytest.mark.parametrize("gap,confirmed,problem", [
+    (11400, True, False),  # CD Extra data session, both audio tracks verified
+    (0, True, True),      # ordinary missing final audio track
+    (11400, False, True), # session inference alone must not bypass completeness
+])
+def test_xld_completeness_distinguishes_verified_data_session(tmp_path, gap, confirmed, problem):
+    from spindlebot.disc import xld_log_problem
+
+    path = tmp_path / "enhanced.log"
+    path.write_text(
+        "X Lossless Decoder version 20250302\n\nArtist / Enhanced Album\n"
+        "TOC of the extracted CD\n"
+        " 1 | 00:00:00 | 01:00:00 | 0 | 4499\n"
+        " 2 | 01:00:00 | 01:00:00 | 4500 | 8999\n"
+        f" 3 | 04:32:00 | 01:00:00 | {9000 + gap} | {13499 + gap}\n"
+        + ("AccurateRip Summary (DiscID: enhanced)\n"
+           " Track 01 : OK (v1, confidence 10)\n Track 02 : OK (v1, confidence 10)\n"
+           " ->All tracks accurately ripped.\n" if confirmed else "")
+        + "Track 01\n Filename : 01.flac\nTrack 02\n Filename : 02.flac\n"
+        "No errors occurred\nEnd of status report\n"
+    )
+    assert bool(xld_log_problem(path, available_tracks=2)) is problem
+
+
 def test_successful_retry_supersedes_cancelled_report_for_same_disc(tmp_path):
     cfg = _make_config(tmp_path)
     _init_db(cfg)

@@ -230,6 +230,27 @@ def xld_log_problem(log_path: str | Path, *, available_tracks: int | None = None
     expected = set(re.findall(r"^\s*(\d+)\s*\|\s*\d+:\d+:\d+\s*\|", text, re.MULTILINE))
     extracted = {str(int(n)) for n in re.findall(r"^Track\s+(\d+)\s*$", text, re.MULTILINE)}
     expected = {str(int(n)) for n in expected}
+    # CD Extra appends a data session 11,400 sectors after the audio lead-out.
+    # XLD lists that data track in the TOC but extracts only the audio. Require
+    # AccurateRip's complete-audio confirmation as well as the exact session
+    # gap, so skipping an ordinary final audio track still fails validation.
+    # https://musicbrainz.org/doc/Disc_ID_Calculation
+    toc = [tuple(map(int, row)) for row in re.findall(
+        r"^\s*(\d+)\s*\|\s*\d+:\d+:\d+\s*\|\s*\d+:\d+:\d+"
+        r"\s*\|\s*(\d+)\s*\|\s*(\d+)\s*$", text, re.MULTILINE
+    )]
+    verified = {str(int(n)) for n in re.findall(
+        r"^\s*Track\s+(\d+)\s*:\s*OK\b", text, re.MULTILINE
+    )}
+    if len(toc) >= 2:
+        last, previous = toc[-1], toc[-2]
+        audio_tracks = expected - {str(last[0])}
+        if (
+            last[1] - previous[2] - 1 == 11400
+            and extracted == audio_tracks == verified
+            and "All tracks accurately ripped." in text
+        ):
+            expected = audio_tracks
     if expected and extracted != expected:
         return f"XLD extracted {len(extracted)} of {len(expected)} tracks"
     if expected and available_tracks is not None and available_tracks != len(expected):

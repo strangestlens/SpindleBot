@@ -152,6 +152,11 @@ failed report only when both identify the same AccurateRip DiscID, so another
 disc from the same set cannot mask a failed one. `--force` remains an explicit
 override for deliberate partial imports.
 
+An Enhanced CD can also list a trailing data session in its TOC. That is not a
+missing song: the validator accepts the complete audio rip when the session
+layout identifies the data track and AccurateRip confirms all preceding audio
+tracks. An ordinary missing last audio track still holds the album.
+
 ### A multi-disc set waits forever
 
 The disc check waits for every disc in the set before importing. If you only
