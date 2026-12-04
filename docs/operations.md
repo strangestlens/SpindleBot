@@ -132,8 +132,25 @@ the album was already in the library, it deliberately leaves the files where
 they are rather than moving them somewhere you'd have to go find. Check
 `watcher.log` for the warning, then re-run the import by hand.
 
-A genuine duplicate is moved to the Duplicates area instead — see
+A fuller retry is kept in Import when the matching library album contains fewer
+tracks, with an **Incomplete library album** warning. Track counts alone are
+not enough evidence to overwrite an existing release. Verified automatic repair
+of those old partial albums is tracked in [#84](https://github.com/strangestlens/SpindleBot/issues/84).
+
+A genuine duplicate and its matching logs are moved to the Duplicates area instead — see
 [architecture](architecture.md#duplicate-handling).
+
+### An aborted XLD rip wrote a log
+
+XLD can write both **No errors occurred** and **End of status report** after a
+cancelled extraction. SpindleBot checks the cancellation marker, extraction
+errors, and extracted tracks against the disc TOC before importing. For a
+single-disc batch it also checks that all expected audio files are present.
+Unfinished reports are held too. The files and log stay in Import with a reason
+in `watcher.log`; re-rip the disc to complete it. A successful retry supersedes a
+failed report only when both identify the same AccurateRip DiscID, so another
+disc from the same set cannot mask a failed one. `--force` remains an explicit
+override for deliberate partial imports.
 
 ### A multi-disc set waits forever
 

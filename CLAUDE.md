@@ -316,9 +316,21 @@ tests/
 1. **trigger validation** — directory → `album_dir = trigger`; `.log` → `album_dir = trigger.parent`; other → logged and skipped
 2. **double-fire guard** — `.log` mode only: already-archived log → clean exit
 3. **disc check** — `check_wait()`: wait if multi-disc set incomplete (bypass with `--force`)
+Before pretag, validate matched XLD logs: cancellation, unfinished reports,
+extraction errors, or missing TOC tracks hold the batch in Import. A single-disc
+batch must also have the expected number of audio files. A successful retry
+supersedes a failed report only for the same AccurateRip DiscID. A cancelled log
+can say "No errors occurred"; log presence alone is never proof of completion.
+`--force` deliberately bypasses this gate.
+
 4. **pretag** — normalize tags before beet sees them
 5. **beet import** — streams live to terminal when echo callback set
    - **duplicate handling** (per album batch): a green `beet import` that adds NO new items is checked against the existing library (match by `musicbrainz_albumid`, else BOTH `albumartist`+`album` — a one-sided fallback could false-match an unrelated album — on items added *before* the import). A match ⇒ already-in-library duplicate: log the `⏭` milestone, move the rip to `duplicates_dir/<artist>/<album>/`, notify, and skip the remaining stages for it. No match ⇒ a *different* no-op failure: warn and LEAVE the files in Import (never moved/discarded). If the post-import `beet ls` verification itself *fails* (nonzero exit), the result is UNKNOWN — skip duplicate handling and leave the files in place rather than risk moving a real import.
+A matching library album with fewer tracks than the incoming batch is an
+incomplete-library warning, not grounds to park the fuller retry as a duplicate:
+keep it in Import for recovery. True duplicates carry their logs into Duplicates;
+if no batch added tracks, skip all later move/tag/promote/sync stages.
+
 6. **multidisc fix** — patch `disctotal` + `multidisc` flex attr in beets DB via `sqlite3`
 7. **beet move** — relocate to canonical library paths
 8. **posttag** — strip beet alias tags, truncate DATE to year

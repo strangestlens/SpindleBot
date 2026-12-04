@@ -196,6 +196,47 @@ def group_by_album(album_dir: str | Path) -> dict[str, list[Path]]:
     return groups
 
 
+def xld_log_disc_id(log_path: str | Path) -> str | None:
+    """Identify retries of the same physical disc without conflating a box set."""
+    try:
+        text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    match = re.search(r"AccurateRip Summary \(DiscID:\s*([^\s)]+)\)", text)
+    return match.group(1) if match else None
+
+
+def xld_log_problem(log_path: str | Path, *, available_tracks: int | None = None) -> str | None:
+    """Explain a cancelled/incomplete XLD rip; unrelated logs stay compatible.
+
+    XLD writes a normal footer and even "No errors occurred" after cancellation.
+    Check cancellation and the actual extracted track sections against the TOC
+    before treating the log as a completion marker.
+    """
+    try:
+        text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "cannot read the rip log"
+    if not text.lstrip("\ufeff\n\r ").startswith("X Lossless Decoder"):
+        return None
+    if "cancelled by user" in text.casefold() or "canceled by user" in text.casefold():
+        return "XLD rip was cancelled"
+    if "End of status report" not in text:
+        return "XLD report is unfinished"
+    if "some errors occurred" in text.casefold() or re.search(
+        r"^\s*(?:Read error|Damaged sector count)\s*:\s*[1-9]\d*", text, re.MULTILINE
+    ):
+        return "XLD reports extraction errors"
+    expected = set(re.findall(r"^\s*(\d+)\s*\|\s*\d+:\d+:\d+\s*\|", text, re.MULTILINE))
+    extracted = {str(int(n)) for n in re.findall(r"^Track\s+(\d+)\s*$", text, re.MULTILINE)}
+    expected = {str(int(n)) for n in expected}
+    if expected and extracted != expected:
+        return f"XLD extracted {len(extracted)} of {len(expected)} tracks"
+    if expected and available_tracks is not None and available_tracks != len(expected):
+        return f"only {available_tracks} of {len(expected)} audio files are present"
+    return None
+
+
 def check_wait(album_dir_or_files: str | Path | list[Path]) -> str | None:
     """
     Return "WAIT:have:need" if discs are missing, None if import can proceed.

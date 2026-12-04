@@ -191,8 +191,12 @@ The runner disambiguates by checking the existing library — matching on
 `musicbrainz_albumid`, else on **both** `albumartist` and `album` (a one-sided
 fallback could false-match an unrelated release).
 
-- Match ⇒ it's a duplicate. Log it, move the rip to
-  `duplicates_dir/<artist>/<album>/`, notify, skip the remaining stages.
+- Match with fewer library tracks than the incoming rip ⇒ keep the fuller rip
+  in Import and warn that the library may be incomplete. Repair needs positive
+  identity and completeness evidence, not just a matching title.
+- Other match ⇒ it's a duplicate. Log it, move the rip and matching logs to
+  `duplicates_dir/<artist>/<album>/`, notify, skip the remaining stages. An
+  all-skipped run ends without attempting an empty Processing move or sync.
 - No match ⇒ some other failure. Warn, and **leave the files in Import**. Never
   moved, never discarded.
 - The verification query itself failed ⇒ the result is *unknown*. Skip duplicate
