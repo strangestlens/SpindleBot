@@ -2,6 +2,8 @@
 SpindleBot CLI.
 
 Usage:
+    python -m spindlebot backup [--json]               Snapshot the SpindleBot database
+    python -m spindlebot restore <snapshot> --output <new-db> [--json]
     python -m spindlebot check                         Validate config and tool availability
     python -m spindlebot config shell                  Print config as shell-sourceable exports
     python -m spindlebot config get <key>              Print a single value (e.g. core.pending_dir)
@@ -93,7 +95,32 @@ def _watch_volume(path: Path | None) -> str | None:
     return None
 
 
-# ── check ─────────────────────────────────────────────────────────────────────
+# ── database copies and check ─────────────────────────────────────────────────────────────────────
+
+def cmd_database_copy(cfg, command: str, args: list[str]) -> int:
+    import json
+    import sqlite3
+
+    from spindlebot.services.backup import backup, restore
+
+    structured = "--json" in args
+    args = [arg for arg in args if arg != "--json"]
+    try:
+        if command == "backup" and not args:
+            path = backup(cfg.core.db_path, cfg.core.snapshot_dir, cfg.core.snapshot_keep)
+        elif command == "restore" and len(args) == 3 and args[1] == "--output":
+            path = restore(Path(args[0]).expanduser(), Path(args[2]).expanduser(), cfg.core.db_path)
+        else:
+            raise ValueError(f"Invalid arguments. See {command} --help")
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        if structured:
+            print(json.dumps({"error": str(exc)}))
+        else:
+            print(f"{command}: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps({"path": str(path)}) if structured else path)
+    return 0
+
 
 def cmd_check(cfg) -> int:
     ok = True
@@ -150,6 +177,13 @@ def cmd_check(cfg) -> int:
                   f"Mount or create: {dest.path}")
         else:
             print(f"  -   {dest.name} (disabled)")
+
+    if cfg.core.snapshot_dir:
+        from spindlebot.services.backup import snapshot_warning
+
+        warning = snapshot_warning(cfg.core.snapshot_dir)
+        if warning:
+            print(f"  ⚠   {warning}")
 
     print("\nCredentials:")
     check("Telegram bot token set",
@@ -2048,6 +2082,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     command = args[0]
+
+    if command in ("backup", "restore"):
+        return cmd_database_copy(cfg, command, args[1:])
 
     if command == "check":
         return cmd_check(cfg)

@@ -16,6 +16,17 @@ human-readable text only.
 > **Destructive ops default to dry-run.** `prune` and `delete` only touch bytes
 > with `--execute`. See [gates](#destructive-op-gates) below.
 
+## Database snapshots
+
+```bash
+python3 -m spindlebot backup [--json]
+python3 -m spindlebot restore <snapshot> --output <new-db> [--json]
+```
+
+Both print the output path on success. JSON output contains `path` on success
+or `error` on failure. Backup rotates older snapshots after verification.
+Restore requires an unused local path. See [recovery steps](operations.md#database-snapshots).
+
 ## Inspection and setup
 
 ```bash

@@ -185,3 +185,43 @@ It must run from the repo root. The AI venv doesn't have the package installed
 
 The full gotcha list, including the ones that only matter when changing code,
 is in [`CLAUDE.md`](../CLAUDE.md#known-gotchas).
+
+## Database snapshots
+
+A snapshot includes listening notes and revisions, location records and pending
+actions. Back up audio, sidecars, the beets library and configuration separately.
+Snapshots contain private data. Choose a protected directory on another drive.
+
+1. Create a dedicated directory on the mounted backup drive. Set
+   `snapshot_dir` under `[core]` in `config.toml` to its absolute path.
+2. Run `python3 -m spindlebot backup` from the repository. Save the printed path.
+   A missing directory fails the command so an unplugged drive stays visible.
+3. For daily backups, schedule the same command with your scheduler using
+   an absolute Python executable and the repository as the working directory.
+   No job is installed automatically. With snapshots enabled,
+   `python3 -m spindlebot check` warns if the directory is unavailable,
+   empty or the latest snapshot is over 48 hours old.
+
+The SQLite online backup includes committed changes still in the write-ahead
+log. Each copy passes integrity, schema and foreign-key checks before publication.
+The default rotation retains seven copies. Keep each database's snapshots in
+a separate directory because rotation selects files by generated name.
+
+### Recover into a new local file
+
+Use a trusted snapshot. Choose a new path on a filesystem supporting hard links
+(such as APFS). For example, set `snapshot` to the path printed by backup and run
+
+```bash
+python3 -m spindlebot restore "$snapshot" --output "$HOME/recovered.db"
+sqlite3 -readonly "$HOME/recovered.db" 'PRAGMA integrity_check; SELECT count(*) FROM note;'
+```
+
+The count query requires schema v8 or later. Restore keeps the original schema
+version and refuses to overwrite an existing file or replace the configured
+database. To switch over, stop the watcher, mount-sync and any other writers,
+preserve the old database and its WAL files, and set `core.db_path` to the
+validated recovery file. The next normal database open applies pending migrations.
+Before resuming automated sync, inventory the locations again and review pending
+actions. A snapshot can contain acknowledgements and presence records that
+predate subsequent edits or deletions.
