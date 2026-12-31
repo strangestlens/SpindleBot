@@ -10,7 +10,7 @@ ALTER TABLE pending_action ADD COLUMN approval_order INTEGER;
 ALTER TABLE location ADD COLUMN path_case_sensitive INTEGER
     CHECK (path_case_sensitive IN (0, 1));
 ALTER TABLE pending_action ADD COLUMN dest_path_key TEXT;
-UPDATE pending_action SET dest_path_key = rel_path;
+-- Leave legacy keys NULL until the repository normalizes them.
 -- Existing approvals precede all new events; their relative order is unknown,
 -- so they share an explicit legacy cohort and stricter safety wins ties.
 UPDATE pending_action SET approval_order = 0 WHERE acknowledged = 1;

@@ -5,7 +5,7 @@ import sqlite3
 
 from spindlebot.core.enums import ActionKind, ContentKind
 from spindlebot.core.models import PendingAction
-from spindlebot.core.paths import path_key
+from spindlebot.core.paths import protection_key
 
 
 def add(
@@ -40,7 +40,7 @@ def add(
         (run_id, str(ActionKind(action_kind)), str(ContentKind(content_kind)),
          content_id, source_location_id, dest_location_id, rel_path, reason, now,
          expected_sha256, source_rel_path, int(dest_must_be_absent),
-         path_key(rel_path, case_sensitive=sensitive)),
+         protection_key(rel_path, case_sensitive=sensitive)),
     )
     found = get(conn, int(cur.lastrowid))
     assert found is not None
@@ -135,7 +135,7 @@ def prepare_destination_keys(conn: sqlite3.Connection, *, dest_location_id: int)
     ).fetchall()
     conn.executemany(
         "UPDATE pending_action SET dest_path_key = ? WHERE id = ?",
-        [(path_key(row["rel_path"], case_sensitive=(bool(row["path_case_sensitive"])
+        [(protection_key(row["rel_path"], case_sensitive=(bool(row["path_case_sensitive"])
                    if row["path_case_sensitive"] is not None else None)), row["id"])
          for row in rows],
     )
@@ -201,16 +201,17 @@ def supersede_weaker_copies(
 
 def has_potential_restoration(conn: sqlite3.Connection, action_id: int) -> bool:
     """Fail-closed check when mounted destination path semantics are unknown."""
-    row = conn.execute(
-        "SELECT 1 FROM pending_action older JOIN pending_action newer "
+    candidates = conn.execute(
+        "SELECT older.rel_path, newer.rel_path FROM pending_action older JOIN pending_action newer "
         "ON newer.dest_location_id = older.dest_location_id "
         "WHERE older.id = ? AND newer.action_kind = ? AND newer.acknowledged = 1 "
         "AND newer.dest_must_be_absent = 1 AND newer.superseded_utc IS NULL "
         "AND (newer.approval_order IS NULL OR older.approval_order IS NULL "
-        "OR newer.approval_order >= older.approval_order) LIMIT 1",
+        "OR newer.approval_order >= older.approval_order)",
         (action_id, str(ActionKind.COPY)),
-    ).fetchone()
-    return row is not None
+    )
+    return any(protection_key(old, case_sensitive=False) == protection_key(new, case_sensitive=False)
+               for old, new in candidates)
 
 
 def list_pending_execution(

@@ -177,3 +177,36 @@ def test_legacy_unknown_approval_order_favors_stricter_mode(queue):
     conn.execute("UPDATE pending_action SET acknowledged=1")
     action_repo.supersede_weaker_copies(conn, now=300)
     assert [a.id for a in action_repo.list_pending_execution(conn)] == [strict.id]
+
+
+def test_partial_upgrade_rolls_back_ddl_and_version(queue, tmp_path, monkeypatch):
+    import sqlite3
+
+    conn, _ = queue
+    version = migrations.current_version(conn)
+    (tmp_path / "broken.sql").write_text(
+        "ALTER TABLE location ADD COLUMN temporary_probe TEXT;\nINVALID STATEMENT;"
+    )
+    monkeypatch.setattr(migrations, "_SCHEMA_DIR", tmp_path)
+    monkeypatch.setattr(migrations, "MIGRATIONS", [(version + 1, "broken.sql")])
+    with pytest.raises(sqlite3.OperationalError):
+        migrations.migrate(conn)
+    assert migrations.current_version(conn) == version
+    assert "temporary_probe" not in {r[1] for r in conn.execute("PRAGMA table_info(location)")}
+
+
+def test_unknown_policy_ignores_unrelated_restorations(queue):
+    conn, target = queue
+    old = _copy_plan(conn, target)
+    strict = _copy_plan(conn, target, strict=True, path="Other/album.flac")
+    action_repo.acknowledge(conn, [old.id, strict.id], now=200)
+    assert not action_repo.has_potential_restoration(conn, old.id)
+
+
+def test_case_sensitive_policy_still_guards_normalization_aliases(queue):
+    conn, target = queue
+    location_repo.set_case_sensitive(conn, target.id, True)
+    old = _copy_plan(conn, target, path="Artist/Café.flac")
+    strict = _copy_plan(conn, target, strict=True, path="Artist/Cafe\u0301.flac")
+    action_repo.acknowledge(conn, [old.id, strict.id], now=200)
+    assert action_repo.get(conn, old.id).superseded_by_action_id == strict.id

@@ -389,3 +389,13 @@ def test_later_approval_wins_despite_earlier_creation_and_run_timestamp(library)
     assert dst.read_bytes() == b"replacement must survive"
     assert result.copied == 3 and result.failed == 1
     assert all(action_repo.get(conn, a.id).superseded_utc is not None for a in later_generic)
+
+
+def test_retry_cannot_repropose_weaker_writer_over_outstanding_restore(library):
+    conn, _, target = library
+    _push(conn, target, copy_fn=_fail_copy, now=200)
+    # A different identity has since acquired exclusive restoration rights
+    # to these paths. Simulate the old generic plans having been superseded.
+    conn.execute("UPDATE pending_action SET content_id=content_id+100, dest_must_be_absent=1")
+    retry = _push(conn, target, dry_run=True, now=300)
+    assert retry.reconcile.copies == 0
