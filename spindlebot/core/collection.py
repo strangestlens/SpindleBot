@@ -41,6 +41,11 @@ class CollectionItem:
     mb_release_id: str | None = None  # None for Discogs; a free exact match when present
     url: str | None = None
     thumb_url: str | None = None
+    # When the release entered the collection, as the source wrote it (ISO 8601,
+    # usually with an offset). Kept as the source's own string rather than a
+    # datetime: the model is a reduction, not a parser, and the only consumer
+    # that orders by it (the report) parses offsets correctly on its own.
+    date_added: str | None = None
 
     @property
     def key(self) -> str:

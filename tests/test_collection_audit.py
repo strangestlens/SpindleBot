@@ -142,6 +142,19 @@ def test_fixture_provider_reads_a_hand_written_collection(tmp_path):
     assert items[0].year == 1991
 
 
+def test_fixture_provider_carries_an_optional_date_added(tmp_path):
+    """Optional, like every fixture field but title — a hand-written shelf has
+    no acquisition history, and the report drops the sort option when none does."""
+    path = tmp_path / "shelf.json"
+    path.write_text(json.dumps([
+        {"title": "Spiderland", "date_added": "2026-09-05T11:39:34-07:00"},
+        {"title": "Frigid Stars"},
+    ]))
+    items = FixtureProvider().fetch(str(path))
+    assert items[0].date_added == "2026-09-05T11:39:34-07:00"
+    assert items[1].date_added is None
+
+
 def test_fixture_provider_accepts_a_bare_list(tmp_path):
     path = tmp_path / "shelf.json"
     path.write_text(json.dumps([{"artist": "Duster", "title": "Stratosphere"}]))

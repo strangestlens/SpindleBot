@@ -161,6 +161,7 @@ def audit_json():
         },
         "items": [
             {"key": m.item.key, "artist": m.item.artist, "title": m.item.title,
+             "year": m.item.year, "date_added": m.item.date_added,
              "status": m.status.value, "ignored": m.ignored}
             for m in report.matches
         ],

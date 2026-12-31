@@ -148,6 +148,7 @@ def to_item(release: dict) -> CollectionItem | None:
     artists = info.get("artists") or []
     display = _artist_display(artists)
     year = info.get("year") or None  # Discogs writes 0 for "unknown"
+    added = release.get("date_added")
     thumb = (info.get("thumb") or "").strip() or None
 
     return CollectionItem(
@@ -162,6 +163,7 @@ def to_item(release: dict) -> CollectionItem | None:
         title_alts=_title_alts(title),
         url=f"https://www.discogs.com/release/{release_id}",
         thumb_url=thumb,
+        date_added=(added.strip() or None) if isinstance(added, str) else None,
     )
 
 

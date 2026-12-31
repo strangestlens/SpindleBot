@@ -941,6 +941,7 @@ def cmd_collection_audit(cfg, args: list[str]) -> int:
                     "media": sorted(k.value for k in m.item.media),
                     "url": m.item.url,
                     "thumb_url": m.item.thumb_url,
+                    "date_added": m.item.date_added,
                     "status": m.status.value,
                     "ignored": m.ignored,
                     "reason": m.reason,
