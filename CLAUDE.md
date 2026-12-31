@@ -134,8 +134,9 @@ readiness. The following SpindleBot failures also block readiness.
 ### Secrets
 
 Before **every** push, including work in progress and stacks, fetch and inspect
-`git log -p` for every unpushed commit on every outgoing branch. Include commits
-whose later changes removed a secret. Rewrite affected unpublished commits and
+`git log -p --diff-merges=first-parent` for every unpushed commit on every
+outgoing branch. Include merge resolutions and commits whose later changes
+removed a secret. Rewrite affected unpublished commits and
 check again. If a secret has already been pushed, notify the owner immediately
 for rotation. Check PR descriptions, issues and replies before publishing them.
 
