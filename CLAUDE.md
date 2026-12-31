@@ -317,8 +317,8 @@ tests/
 2. **double-fire guard** — `.log` mode only: already-archived log → clean exit
 3. **disc check** — `check_wait()`: wait if multi-disc set incomplete (bypass with `--force`)
 Before pretag, validate matched XLD logs: cancellation, unfinished reports,
-extraction errors, or missing TOC tracks hold the batch in Import. A single-disc
-batch must also have the expected number of audio files. A successful retry
+extraction errors, or missing TOC tracks hold the batch in Import. Require positive TOC and
+extraction evidence and complete file counts per disc. A newer successful retry
 supersedes a failed report only for the same AccurateRip DiscID. A cancelled log
 can say "No errors occurred"; log presence alone is never proof of completion.
 For Enhanced CDs, exclude a trailing data track only with the 11,400-sector

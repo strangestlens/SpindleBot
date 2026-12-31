@@ -144,10 +144,11 @@ A genuine duplicate and its matching logs are moved to the Duplicates area inste
 
 XLD can write both **No errors occurred** and **End of status report** after a
 cancelled extraction. SpindleBot checks the cancellation marker, extraction
-errors, and extracted tracks against the disc TOC before importing. For a
-single-disc batch it also checks that all expected audio files are present.
+errors, and extracted tracks against the disc TOC before importing. It checks audio
+file counts per disc and checks for gaps or duplicates in numbered tracks.
+A recognized report without a readable TOC or extracted tracks is held.
 Unfinished reports are held too. The files and log stay in Import with a reason
-in `watcher.log`; re-rip the disc to complete it. A successful retry supersedes a
+in `watcher.log`; re-rip the disc to complete it. A newer successful retry supersedes a
 failed report only when both identify the same AccurateRip DiscID, so another
 disc from the same set cannot mask a failed one. `--force` remains an explicit
 override for deliberate partial imports.

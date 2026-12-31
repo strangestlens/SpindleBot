@@ -505,10 +505,18 @@ def test_mixed_import_per_album_disctotal_is_correct(tmp_path):
         seen_disc_counts.append(actual_discs)
         return real_fix(self, actual_discs, import_start)
 
+    def consuming_beet(argv, *args, **kwargs):
+        # Each real imported album adds distinct catalog paths, even when
+        # two batches share one timestamp.
+        proc = _consuming_import_stub_beet(argv, *args, **kwargs)
+        if argv[1] == "ls" and proc.stdout:
+            proc.stdout = f"/lib/album-{len(seen_disc_counts)}/track.flac\n"
+        return proc
+
     with patch(_PRETAG, return_value=True), \
          patch(_POSTTAG, return_value=0), \
          patch.object(ImportRunner, "_fix_multidisc", _capture_fix), \
-         patch(_SUBPROCESS, side_effect=_consuming_import_stub_beet):
+         patch(_SUBPROCESS, side_effect=consuming_beet):
         result = ImportRunner(cfg).run()
 
     assert result.success
@@ -1275,7 +1283,7 @@ def test_mixed_new_and_duplicate_in_one_run(tmp_path, fuller):
                                         "discnumber": 1, "disctotal": 1})
 
     if fuller:
-        _xld_log(cfg.trigger, "Radiohead", "Kid A")
+        _xld_log(cfg.trigger, "Radiohead", "Kid A", tracks=2)
         _xld_log(imp / "new.log", "Fresh", "Debut")
         _write_flac(imp / "extra.flac", tags={"albumartist": "Radiohead", "album": "Kid A"})
 
@@ -1358,19 +1366,22 @@ def test_mixed_new_and_duplicate_in_one_run(tmp_path, fuller):
 # albums silently lost 4 of 5 tracks while the run reported success.
 
 
-def _xld_log(path: Path, artist: str, album: str) -> None:
+def _xld_log(path: Path, artist: str, album: str, tracks: int = 1) -> None:
     """Write a minimal XLD log with the real header shape."""
     path.write_text(
         "X Lossless Decoder version 20250302 (157.2)\n\n"
         "XLD extraction logfile from 2026-08-09 22:46:09 -0400\n\n"
         f"{artist} / {album}\n\n"
         "Used drive : HL-DT-ST DVDRAM GP75N (revision 1.01)\n\n"
-        "No errors occurred\n\nEnd of status report\n",
+        + "".join(f" {n} | 00:00:00 | 01:00:00 | 0 | 4499\nTrack {n:02}\n"
+                  for n in range(1, tracks + 1))
+        + "No errors occurred\n\nEnd of status report\n",
         encoding="utf-8",
     )
 
 
 @pytest.mark.parametrize("report,tracks", [
+    ("No errors occurred\nEnd of status report\n", 1),
     ("Track 03\n    (cancelled by user)\nNo errors occurred\nEnd of status report\n", 2),
     ("TOC of the extracted CD\n 1 | 00:00:00 | 01:00:00 | 0 | 4499\n"
      " 2 | 01:00:00 | 01:00:00 | 4500 | 8999\nTrack 01\nEnd of status report\n", 1),
@@ -1382,7 +1393,7 @@ def _xld_log(path: Path, artist: str, album: str) -> None:
 ])
 def test_unsuccessful_xld_report_never_imports_or_syncs(tmp_path, report, tracks):
     cfg = _make_config(tmp_path)
-    _xld_log(cfg.trigger, "The Beatles", "Revolver")
+    _xld_log(cfg.trigger, "The Beatles", "Revolver", tracks=0)
     header = cfg.trigger.read_text().split("No errors occurred")[0]
     cfg.trigger.write_text(header + report)
     for i in range(tracks):
@@ -1821,7 +1832,7 @@ def test_hold_new_cancellation_or_missing_multidisc_audio(tmp_path, cancel_lates
     cfg = _make_config(tmp_path)
     for n in (1, 2):
         log = cfg.import_dir / f"disc{n}.log"
-        _xld_log(log, "Band", "Set")
+        _xld_log(log, "Band", "Set", tracks=0)
         disc = 1 if cancel_latest else n
         count = 1 if cancel_latest else 2
         toc = "".join(f"{i} | 00:00:00 | 01:00:00 | 0 | 4499\nTrack {i:02}\n"
@@ -1872,3 +1883,53 @@ def test_two_catalog_albums_cannot_combine_to_outnumber_retry(tmp_path):
     with patch(_PRETAG), patch(_SUBPROCESS, side_effect=beet):
         ImportRunner(cfg).run()
     assert len(list(cfg.import_dir.glob("*.flac"))) == 2
+
+
+def test_multidisc_surplus_cannot_mask_missing_track(tmp_path):
+    cfg = _make_config(tmp_path)
+    for disc, present in [(1, 3), (2, 1)]:
+        cfg.trigger = cfg.import_dir / f"{disc}.log"
+        _xld_log(cfg.trigger, "Band", "Set", tracks=2)
+        for track in range(1, present + 1):
+            _write_flac(cfg.import_dir / f"{disc}-{track}.flac", tags={
+                "albumartist": "Band", "album": "Set", "discnumber": disc,
+                "disctotal": 2, "tracknumber": track,
+            })
+    with patch(_PRETAG) as pretag, patch(_SUBPROCESS):
+        ImportRunner(cfg).run()
+    pretag.assert_not_called()
+
+
+def test_anonymous_directory_report_requires_every_file(tmp_path):
+    cfg = _make_config(tmp_path)
+    cfg.trigger = cfg.import_dir
+    log = cfg.import_dir / "anonymous.log"
+    _xld_log(log, "Band", "Set", tracks=2)
+    log.write_text(log.read_text().replace("Band / Set", "Unknown"))
+    _write_flac(cfg.import_dir / "one.flac", tags={"album": "Set"})
+    with patch(_PRETAG) as pretag, patch(_SUBPROCESS):
+        ImportRunner(cfg).run()
+    pretag.assert_not_called()
+
+
+def test_same_second_previous_batch_cannot_mask_fuller_retry(tmp_path):
+    cfg = _make_config(tmp_path)
+    _init_db(cfg)
+    _xld_log(cfg.trigger, "A", "Fresh")
+    held = cfg.import_dir / "retry.log"
+    _xld_log(held, "B", "Retry", tracks=2)
+    for name, artist, album in [("a", "A", "Fresh"), ("b", "B", "Retry"), ("c", "B", "Retry")]:
+        _write_flac(cfg.import_dir / f"{name}.flac", tags={"albumartist": artist, "album": album})
+
+    def beet(argv, **kwargs):
+        rows = ""
+        if argv[1] == "ls":
+            rows = ("7\t/lib/Retry/01.flac\n" if any(a.startswith("added:..") for a in argv)
+                    else "/lib/Fresh/a.flac\n")
+        return MagicMock(returncode=0, stdout=rows, stderr="")
+
+    with patch(_PRETAG), patch(_POSTTAG), patch(_SUBPROCESS, side_effect=beet):
+        ImportRunner(cfg).run()
+    assert held.exists()
+    assert (cfg.archive / cfg.trigger.name).exists()
+    assert log_contains(cfg, "keeping the fuller rip")

@@ -250,13 +250,13 @@ class ImportRunner:
             invalid: list[str] = []
             # An unfinished header cannot yet be matched to a batch.
             # Keep the directory intact until it can be attributed safely.
+            anonymous = [path for path in album_dir.glob("*.log") if parse_xld_log(path) is None]
             unknown_problem = next((
-                problem for path in album_dir.glob("*.log")
-                if parse_xld_log(path) is None and (problem := xld_log_problem(path))
+                problem for path in anonymous if (problem := xld_log_problem(path))
             ), None)
             for batch in ready:
-                logs = batch.log_paths or ([trigger] if has_log else [])
-                problem = unknown_problem or xld_batch_problem(logs, len(batch.source_files))
+                logs = list(dict.fromkeys([*batch.log_paths, *anonymous]))
+                problem = unknown_problem or xld_batch_problem(logs, batch.source_files)
                 if problem:
                     invalid.append(problem)
                     self._log(
@@ -308,8 +308,9 @@ class ImportRunner:
         # per-album multidisc fix. run_start scopes the later move/posttag/fetch
         # to everything imported in this run.
         run_start = datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
+        seen_paths: set[str] = set()
         for batch in ready:
-            if not self._import_one_album(batch, result):
+            if not self._import_one_album(batch, result, seen_paths):
                 # Put every staged rip back in Import before bailing out — the
                 # files must never be left in a scratch dir the watcher and the
                 # user both ignore.
@@ -811,7 +812,9 @@ class ImportRunner:
                 return f"{aa} - {al}".strip(" -")
         return ""
 
-    def _import_one_album(self, batch: _AlbumBatch, result: ImportResult) -> bool:
+    def _import_one_album(
+        self, batch: _AlbumBatch, result: ImportResult, seen_paths: set[str] | None = None,
+    ) -> bool:
         """Import a single album batch + apply its per-album multidisc fix.
 
         Returns True on success, False on beet-import failure (caller aborts).
@@ -874,7 +877,13 @@ class ImportRunner:
                 StageResult("duplicate_check", success=intact, message="unknown: beet ls failed")
             )
             return intact
-        if not new_paths:
+        # Beets timestamps have second granularity. Exclude paths already
+        # attributed to a sibling in the same import run.
+        fresh = set(new_paths)
+        if seen_paths is not None:
+            fresh.difference_update(seen_paths)
+            seen_paths.update(new_paths)
+        if not fresh:
             self._handle_no_new_items(batch, import_start, result)
             # A duplicate (or an unmatched no-op) produced no rows to fix.
             return True
