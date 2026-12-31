@@ -46,6 +46,7 @@ from spindlebot.db.repositories import (
     sidecar_presence_repo,
 )
 from spindlebot.services.volumes import MARKER_PREFIX, resolve_root
+from spindlebot.services.location_paths import refresh_case_policy
 
 CopyFn = Callable[[Path, Path], None]
 
@@ -209,6 +210,16 @@ def execute_pending(
     run_id = run_repo.start_run(conn, RunKind.SYNC, now=now)
     result = SyncResult(run_id=run_id)
     status = ScanStatus.OK
+    queued = action_repo.list_pending_execution(
+        conn, action_kind=ActionKind.COPY, dest_location_id=dest_location_id)
+    for location_id in {a.dest_location_id for a in queued if a.dest_location_id is not None}:
+        location = location_repo.get_by_id(conn, location_id)
+        root = resolve_root(location) if location else None
+        if root is not None:
+            refresh_case_policy(conn, location=location, root=Path(root))
+    # Upgraded databases can contain both approvals from before the new
+    # acknowledgement hook. Normalize before taking the execution snapshot.
+    action_repo.supersede_weaker_copies(conn, now=now, dest_location_id=dest_location_id)
     actions = action_repo.list_pending_execution(
         conn, action_kind=ActionKind.COPY, dest_location_id=dest_location_id)
     total = len(actions)
@@ -217,6 +228,14 @@ def execute_pending(
     try:
         for action in actions:
             try:
+                if not action_repo.lock_copy_for_execution(conn, action.id):
+                    result.skipped += 1
+                    continue
+                if not action.dest_must_be_absent and action_repo.supersede_weaker_copies(
+                    conn, now=now, action_id=action.id,
+                ):
+                    result.skipped += 1
+                    continue
                 if action.content_kind not in (ContentKind.AUDIO, ContentKind.SIDECAR):
                     result.skipped += 1
                     continue
@@ -229,6 +248,20 @@ def execute_pending(
                     result.errors.append(
                         f"action {action.id}: source/dest not mounted or identified")
                     continue
+
+                # A checkpoint can outlive a mount. Re-probe before trusting
+                # cached case distinctions for competing restoration paths.
+                if not action.dest_must_be_absent and action_repo.has_potential_restoration(
+                    conn, action.id,
+                ):
+                    sensitive = refresh_case_policy(conn, location=dst_loc, root=Path(dst_root))
+                    if sensitive is None:
+                        raise IntegrityMismatch(
+                            f"action {action.id}: destination path semantics unknown; "
+                            "inventory the mounted destination before retrying")
+                    if action_repo.supersede_weaker_copies(conn, now=now, action_id=action.id):
+                        result.skipped += 1
+                        continue
 
                 if action.dest_must_be_absent:
                     for relative in (action.rel_path, action.source_rel_path or action.rel_path):
@@ -260,6 +293,13 @@ def execute_pending(
                                          location_uuid=dst_loc.uuid)
                     actual = expected
                 else:
+                    relative = Path(action.rel_path)
+                    if relative.is_absolute() or ".." in relative.parts or "\x00" in action.rel_path:
+                        raise IntegrityMismatch(f"action {action.id}: invalid COPY path")
+                    # A symlink could redirect this lexical path onto a file
+                    # protected by a different restoration approval.
+                    if any(part.is_symlink() for part in (dst, *dst.parents)):
+                        raise IntegrityMismatch(f"action {action.id}: symlink in COPY destination")
                     copy_fn(src, dst)
                     actual = file_sha256(dst)
                     if actual != expected:

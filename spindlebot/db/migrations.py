@@ -24,6 +24,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (8, "schema_v8.sql"),
     (9, "schema_v9.sql"),
     (10, "schema_v10.sql"),
+    (11, "schema_v11.sql"),
 ]
 
 LATEST_VERSION = MIGRATIONS[-1][0]
@@ -41,8 +42,8 @@ def migrate(conn: sqlite3.Connection) -> int:
             continue
         sql = (_SCHEMA_DIR / sql_file).read_text(encoding="utf-8")
         with conn:  # one transaction per step
-            conn.executescript(sql)
-            # PRAGMA can't be parameterized; target is a trusted int literal.
-            conn.execute(f"PRAGMA user_version = {target}")
+            # executescript commits any pending transaction before it runs.
+            # Begin inside the script so DDL and the version roll back together.
+            conn.executescript(f"BEGIN IMMEDIATE;\n{sql}\nPRAGMA user_version = {target};\nCOMMIT;")
         version = target
     return version

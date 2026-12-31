@@ -33,10 +33,12 @@ from spindlebot.core.enums import (
     SidecarRole,
 )
 from spindlebot.core.models import Location
+from spindlebot.core.paths import path_key, protection_key
 from spindlebot.core.progress import ProgressCallback, emit
 from spindlebot.db.repositories import (
     action_repo,
     conflict_repo,
+    location_repo,
     presence_repo,
     run_repo,
     scan_repo,
@@ -117,6 +119,10 @@ def reconcile_location(
     status = ScanStatus.OK
     # Prefer the authoring library as the copy source; dedup then records it.
     sources = sorted(source_locations, key=lambda loc: not loc.is_authoritative_audio)
+    policies = {loc.id: loc.path_case_sensitive for loc in location_repo.list_all(conn)}
+
+    def comparison_path(location_id, rel):
+        return path_key(rel, case_sensitive=policies.get(location_id))
 
     def _tick(phase: str) -> None:
         proposed_n = result.copies + result.missing + result.conflicts
@@ -148,6 +154,26 @@ def reconcile_location(
         target_is_authoring = target.is_authoritative_audio and not target.is_retention
         copy_sources = [] if target_is_authoring else sources
 
+        # A retry executes earlier acknowledged work too. Do not propose it
+        # again, or the executor transfers the same file twice. Match the whole
+        # frozen plan: changed bytes, source paths or safety modes need their
+        # own acknowledgement, never an edit to an already approved action.
+        pending = action_repo.list_pending_execution(
+            conn, action_kind=ActionKind.COPY, dest_location_id=target.id)
+
+        def protected_path(rel):
+            # Until a probe proves case sensitivity, either spelling may alias.
+            return protection_key(rel, case_sensitive=policies.get(target.id) is True)
+
+        protected = {protected_path(a.rel_path) for a in pending if a.dest_must_be_absent}
+        queued_copies = {
+            (a.content_kind, a.content_id, a.source_location_id,
+             comparison_path(a.source_location_id, a.source_rel_path or a.rel_path),
+             comparison_path(target.id, a.rel_path),
+             a.expected_sha256, a.dest_must_be_absent)
+            for a in pending
+        }
+
         # COPY: content the (retention) target doesn't have, from any source.
         proposed: set[int] = set()
         for src in copy_sources:
@@ -158,7 +184,14 @@ def reconcile_location(
                     continue
                 absence = confirmed_absent.get(p.audio_id)
                 dest_path = absence.rel_path if absence else p.rel_path
+                if not absence and protected_path(dest_path) in protected:
+                    continue
                 if absence and dest_path in occupied_audio_paths:
+                    continue
+                proposed.add(p.audio_id)
+                if (ContentKind.AUDIO, p.audio_id, src.id, comparison_path(src.id, p.rel_path),
+                        comparison_path(target.id, dest_path),
+                        p.file_sha256, absence is not None) in queued_copies:
                     continue
                 action_repo.add(
                     conn, run_id=run_id, action_kind=ActionKind.COPY,
@@ -169,7 +202,6 @@ def reconcile_location(
                     expected_sha256=p.file_sha256,
                     reason=f"present on {src.name}, absent on {target.name}",
                 )
-                proposed.add(p.audio_id)
                 result.copies += 1
                 _tick("copy")
 
@@ -201,7 +233,14 @@ def reconcile_location(
                     continue
                 absence = confirmed_absent_sidecars.get(sp.sidecar_id)
                 dest_path = absence.rel_path if absence else sp.rel_path
+                if not absence and protected_path(dest_path) in protected:
+                    continue
                 if absence and dest_path in occupied_sidecar_paths:
+                    continue
+                proposed_sc.add(sp.sidecar_id)
+                if (ContentKind.SIDECAR, sp.sidecar_id, src.id, comparison_path(src.id, sp.rel_path),
+                        comparison_path(target.id, dest_path),
+                        sp.file_sha256, absence is not None) in queued_copies:
                     continue
                 action_repo.add(
                     conn, run_id=run_id, action_kind=ActionKind.COPY,
@@ -212,7 +251,6 @@ def reconcile_location(
                     expected_sha256=sp.file_sha256,
                     reason=f"sidecar present on {src.name}, absent on {target.name}",
                 )
-                proposed_sc.add(sp.sidecar_id)
                 result.copies += 1
                 _tick("copy")
 
