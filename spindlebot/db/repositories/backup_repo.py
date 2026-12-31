@@ -1,9 +1,9 @@
 """Validate a standalone snapshot before publication, without migrating it."""
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 from spindlebot.db.migrations import LATEST_VERSION, MIGRATIONS, current_version
-from pathlib import Path
 
 
 def validate(conn: sqlite3.Connection) -> None:
@@ -17,11 +17,13 @@ def validate(conn: sqlite3.Connection) -> None:
             if number > version:
                 break
             reference.executescript((Path(__file__).parents[1] / file).read_text(encoding="utf-8"))
-        for (table,) in reference.execute("SELECT name FROM sqlite_master WHERE type='table'"):
-            columns = "SELECT name FROM pragma_table_info(?)"
-            required = set(reference.execute(columns, (table,)))
-            if not required <= set(conn.execute(columns, (table,))):
-                raise ValueError(f"Missing table or columns in snapshot: {table}")
+        # Require shipped definitions, including inline constraints, indexes
+        # and triggers. Preserve any unrelated extra schema objects.
+        schema = "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+        actual = set(conn.execute(schema))
+        for definition in reference.execute(schema):
+            if definition not in actual:
+                raise ValueError(f"Snapshot schema mismatch for {definition[0]} {definition[1]}")
     if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
         raise ValueError("Snapshot failed SQLite integrity check")
     if conn.execute("PRAGMA foreign_key_check").fetchone():

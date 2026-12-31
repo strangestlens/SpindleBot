@@ -186,3 +186,33 @@ def test_backup_bounds_lock_retries(library, monkeypatch):
         conn.execute("BEGIN EXCLUSIVE")
         assert cli.main(["sb", "backup"]) != 0
     assert not list(folder.iterdir())
+
+
+def test_schema_with_missing_constraints_rejected(library):
+    db, folder = library
+    with closing(open_db(db)) as conn:
+        conn.executescript("""
+            CREATE TABLE broken AS SELECT * FROM note_revision;
+            DROP TABLE note_revision;
+            ALTER TABLE broken RENAME TO note_revision;
+        """)
+    assert cli.main(["sb", "backup"]) != 0
+    assert not list(folder.iterdir())
+
+
+def test_live_directory_case_aliases_are_reserved(library):
+    db, folder = library
+    live = db.parent / "Live"
+    live.mkdir()
+    alias = db.parent / "live"
+    if not alias.exists():
+        pytest.skip("requires a case-insensitive volume")
+    db = live / db.name
+    open_db(db).close()
+    (live.parent / "config.toml").write_text(
+        f'[core]\ndb_path="{db}"\nsnapshot_dir="{alias}"\n'
+    )
+    snapshot = folder / "snapshot.db"
+    open_db(snapshot).close()
+    assert cli.main(["sb", "backup"]) != 0
+    assert cli.main(["sb", "restore", str(snapshot), "--output", str(alias / (db.name + "-wal"))]) != 0

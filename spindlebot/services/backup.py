@@ -37,7 +37,7 @@ def backup(source: Path, folder: Path | None, keep: int) -> Path:
         raise ValueError("Set core.snapshot_dir to an existing absolute directory")
     if type(keep) is not int or keep < 1:
         raise ValueError("core.snapshot_keep must be a positive integer")
-    if source.resolve().parent == folder.resolve():
+    if source.resolve().parent.samefile(folder):
         raise ValueError("Use a dedicated snapshot directory separate from the live database")
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -70,7 +70,7 @@ def restore(snapshot: Path, output: Path, live: Path) -> Path:
     suffixes = ("-wal", "-shm", "-journal")
     # Reserve sidecar names even when a writer has yet to create them.
     for database in (live, live.resolve(), snapshot, snapshot.resolve()):
-        if (output.parent.resolve() == database.parent.resolve()
+        if (database.parent.exists() and output.parent.samefile(database.parent)
                 and output.name.casefold() in {database.name.casefold() + s for s in ("", *suffixes)}):
             raise ValueError("Recovery target is a database or a reserved SQLite sidecar")
     if output.resolve() == live.resolve():
