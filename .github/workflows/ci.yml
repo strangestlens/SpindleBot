@@ -50,7 +50,8 @@ jobs:
       # all .sh files" is a stated non-negotiable, so CI should be what enforces
       # it rather than a subset that silently drifts as scripts are added.
       - name: shellcheck
-        run: shellcheck ./*.sh
+        shell: bash
+        run: git ls-files -z -- '*.sh' | xargs -0 shellcheck
 
       - name: bats
         run: bats tests/shell/

@@ -8,7 +8,8 @@ the mechanics: how to run things, what CI enforces, and how work lands.
 
 ```bash
 python3 -m pytest tests/ --ignore=tests/shell    # Python suite
-bats tests/shell/                                 # shellcheck + shell integration
+git ls-files -z -- '*.sh' | xargs -0 shellcheck  # shell lint
+bats tests/shell/                                 # shell integration
 python3 -m ruff check .                           # lint
 ```
 
@@ -38,12 +39,26 @@ Practical consequences:
 
 ## CI
 
-`.github/workflows/ci.yml`, on every push and PR. Two jobs, both required:
+`.github/workflows/ci.yml` runs on pushes and pull requests. The Python
+matrix produces two independent checks. SpindleBot runs from source and has
+no separate build target.
 
-| Job | Runs |
-|-----|------|
-| `python` | `ruff check` + `pytest tests/ --ignore=tests/shell` on a **3.11 + 3.14 matrix** |
-| `shell` | `shellcheck ./*.sh` (every script, not a list that drifts) + `bats tests/shell/` |
+| Required GitHub check on `main` | Commands |
+|---|---|
+| `Python tests (3.11)` | `python -m ruff check .` and `python -m pytest tests/ -v --ignore=tests/shell` |
+| `Python tests (3.14)` | Same commands under Python 3.14 |
+| `Shell lint + tests` | `git ls-files -z -- '*.sh' \| xargs -0 shellcheck` and `bats tests/shell/` |
+
+Install the Python CI dependencies with
+`python -m pip install -r requirements.txt pytest beets==2.7.1`.
+Check the active GitHub rules with
+`gh api repos/{owner}/{repo}/rules/branches/main` when changing job names.
+A workflow can run successfully without being required by a branch rule.
+
+Ubuntu CI cannot exercise launchd, fswatch, XLD, macOS permissions, native
+case-insensitive paths, removable-drive mounts or the real AI model on Apple
+Silicon. For changes in these areas, exercise the affected flow on a Mac with
+a scratch library and test volume. Record the environment and outcome in the PR.
 
 **Why both Python versions.** 3.11 is the floor the code claims to support
 (`StrEnum`, `tomllib`); 3.14 is what the dev machine runs. Testing only the
@@ -75,11 +90,35 @@ floor.
 
 ## Branch and PR workflow
 
-One feature branch per phase off the latest `main`; sub-tasks are ordered
-commits on that branch, each one green. Push and open a PR only when asked. PRs
-squash-merge to `main`; pull `main` before starting the next branch.
+Follow [Workflow](../CLAUDE.md#workflow) for approval, draft state, both
+review rounds, blockers and secret handling.
 
-Branch names follow conventional prefixes — `feat/`, `fix/`, `docs/`.
+For each round, commit first. Set `base` to the PR's actual base branch
+(`main` for an independent change). Resolve the branch tip once so the
+reviewer sees the same committed changes even if the checkout moves.
+
+```bash
+git fetch origin
+branch=$(git branch --show-current)
+commit=$(git rev-parse --verify "refs/heads/$branch^{commit}")
+range="origin/$base...$commit"
+git diff --stat "$range"
+git diff "$range"
+```
+
+Stop if a command fails or the diff is empty. Give the reviewer the expanded
+range. Before any authorized push, inspect all unpublished patches, including
+changes introduced by merges. Repeat for every outgoing branch in a stack.
+
+```bash
+git fetch origin
+git log -p --diff-merges=first-parent "refs/heads/$branch" --not --remotes=origin
+```
+
+For dependent PRs, `gh stack link` connects existing PRs. Use
+`gh pr ready NUMBER --undo` before reviewing or pushing to an existing ready
+PR. Use `gh pr create --draft` for a new PR and `gh pr ready NUMBER` after
+the readiness conditions are met.
 
 ## Repo layout
 
