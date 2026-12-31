@@ -8,7 +8,7 @@ the mechanics: how to run things, what CI enforces, and how work lands.
 
 ```bash
 python3 -m pytest tests/ --ignore=tests/shell    # Python suite
-shellcheck ./*.sh                                # shell lint
+git ls-files -z -- '*.sh' | xargs -0 shellcheck  # shell lint
 bats tests/shell/                                 # shell integration
 python3 -m ruff check .                           # lint
 ```
@@ -47,7 +47,7 @@ no separate build target.
 |---|---|
 | `Python tests (3.11)` | `python -m ruff check .` and `python -m pytest tests/ -v --ignore=tests/shell` |
 | `Python tests (3.14)` | Same commands under Python 3.14 |
-| `Shell lint + tests` | `shellcheck ./*.sh` and `bats tests/shell/` |
+| `Shell lint + tests` | `git ls-files -z -- '*.sh' \| xargs -0 shellcheck` and `bats tests/shell/` |
 
 Install the Python CI dependencies with
 `python -m pip install -r requirements.txt pytest beets==2.7.1`.
