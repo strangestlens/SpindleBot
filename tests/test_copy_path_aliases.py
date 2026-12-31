@@ -126,3 +126,45 @@ def test_unknown_empty_unmarked_root_keeps_ordinary_first_fill_working(library):
     result = execute_pending(conn, copy_fn=_copy, now=300, checkpoint=conn.commit)
     assert result.copied == 4 and result.failed == 0
     assert (Path(target.root_path) / REL).is_file()
+
+
+def test_mounted_policy_rechecked_before_overwriting_alias(library, monkeypatch):
+    from spindlebot.db.repositories import location_repo
+    from spindlebot.services import location_paths
+
+    conn, _, target = library
+    _push(conn, target, copy_fn=_fail_copy, now=200)
+    old = _pending(conn, target)[1]
+    location_repo.set_case_sensitive(conn, target.id, True)
+    run = run_repo.start_run(conn, RunKind.RECONCILE, now=250)
+    strict = action_repo.add(
+        conn, run_id=run, action_kind=old.action_kind, content_kind=old.content_kind,
+        content_id=old.content_id, source_location_id=old.source_location_id,
+        dest_location_id=target.id, rel_path=old.rel_path.swapcase(),
+        source_rel_path=old.source_rel_path, expected_sha256=old.expected_sha256,
+        dest_must_be_absent=True, now=250,
+    )
+    action_repo.acknowledge_run(conn, run, now=250)
+    assert action_repo.get(conn, old.id).superseded_utc is None
+    sensitive = True
+    monkeypatch.setattr(location_paths, "probe_case_sensitive", lambda root: sensitive)
+
+    def checkpoint():
+        nonlocal sensitive
+        conn.commit()
+        sensitive = False
+
+    execute_pending(conn, copy_fn=_copy, now=300, checkpoint=checkpoint)
+    assert action_repo.get(conn, old.id).superseded_by_action_id == strict.id
+
+
+def test_generic_copy_refuses_redirected_directory(library):
+    conn, _, target = library
+    _push(conn, target, copy_fn=_fail_copy, now=200)
+    root = Path(target.root_path)
+    protected = root / "Protected"
+    protected.mkdir()
+    (root / "Artist").symlink_to(protected, target_is_directory=True)
+    result = execute_pending(conn, copy_fn=_copy, now=300, checkpoint=conn.commit)
+    assert result.failed == 4 and result.copied == 0
+    assert not list(protected.iterdir())

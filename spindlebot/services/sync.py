@@ -249,9 +249,13 @@ def execute_pending(
                         f"action {action.id}: source/dest not mounted or identified")
                     continue
 
-                if not action.dest_must_be_absent and dst_loc.path_case_sensitive is None:
+                # A checkpoint can outlive a mount. Re-probe before trusting
+                # cached case distinctions for competing restoration paths.
+                if not action.dest_must_be_absent and action_repo.has_potential_restoration(
+                    conn, action.id,
+                ):
                     sensitive = refresh_case_policy(conn, location=dst_loc, root=Path(dst_root))
-                    if sensitive is None and action_repo.has_potential_restoration(conn, action.id):
+                    if sensitive is None:
                         raise IntegrityMismatch(
                             f"action {action.id}: destination path semantics unknown; "
                             "inventory the mounted destination before retrying")
@@ -289,6 +293,13 @@ def execute_pending(
                                          location_uuid=dst_loc.uuid)
                     actual = expected
                 else:
+                    relative = Path(action.rel_path)
+                    if relative.is_absolute() or ".." in relative.parts or "\x00" in action.rel_path:
+                        raise IntegrityMismatch(f"action {action.id}: invalid COPY path")
+                    # A symlink could redirect this lexical path onto a file
+                    # protected by a different restoration approval.
+                    if any(part.is_symlink() for part in (dst, *dst.parents)):
+                        raise IntegrityMismatch(f"action {action.id}: symlink in COPY destination")
                     copy_fn(src, dst)
                     actual = file_sha256(dst)
                     if actual != expected:
