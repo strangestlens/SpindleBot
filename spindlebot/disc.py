@@ -196,14 +196,38 @@ def group_by_album(album_dir: str | Path) -> dict[str, list[Path]]:
     return groups
 
 
-def xld_log_disc_id(log_path: str | Path) -> str | None:
-    """Identify retries of the same physical disc without conflating a box set."""
-    try:
-        text = Path(log_path).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    match = re.search(r"AccurateRip Summary \(DiscID:\s*([^\s)]+)\)", text)
-    return match.group(1) if match else None
+def xld_batch_problem(logs: list[Path], available_tracks: int) -> str | None:
+    """Use one latest report per physical disc and sum its audio tracks."""
+    reports: dict[str | Path, list[tuple[int, str]]] = {}
+    for path in logs:
+        try:
+            modified = path.stat().st_mtime_ns
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return "cannot read the rip log"
+        match = re.search(r"AccurateRip Summary \(DiscID:\s*([^\s)]+)\)", text)
+        key = match.group(1) if match else path
+        reports.setdefault(key, []).append((modified, text))
+
+    count = 0
+    for attempts in reports.values():
+        latest = max(mtime for mtime, _ in attempts)
+        counts = set()
+        for mtime, text in attempts:
+            if mtime != latest:
+                continue
+            problem = _report_problem(text)
+            if problem:
+                return problem
+            # A validated report has one Track section per audio track.
+            # The extra TOC entry on an Enhanced CD has no audio section.
+            counts.add(len(set(re.findall(r"^Track\s+(\d+)\s*$", text, re.MULTILINE))))
+        if len(counts) != 1:
+            return "ambiguous XLD retry reports"
+        count += counts.pop()
+    if count and count != available_tracks:
+        return f"found {available_tracks} of {count} expected audio files"
+    return None
 
 
 def xld_log_problem(log_path: str | Path, *, available_tracks: int | None = None) -> str | None:
@@ -217,6 +241,10 @@ def xld_log_problem(log_path: str | Path, *, available_tracks: int | None = None
         text = Path(log_path).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return "cannot read the rip log"
+    return _report_problem(text, available_tracks=available_tracks)
+
+
+def _report_problem(text: str, *, available_tracks: int | None = None) -> str | None:
     if not text.lstrip("\ufeff\n\r ").startswith("X Lossless Decoder"):
         return None
     if "cancelled by user" in text.casefold() or "canceled by user" in text.casefold():

@@ -1069,7 +1069,7 @@ def _make_beet_fake(existing: dict[str, str]):
             mbid = _query_value(argv, "mb_albumid:")
             match = existing.get(artist) or (existing.get(mbid) if mbid else None)
             if match:
-                stdout = f"{match}/01.flac\n{match}/02.flac\n"
+                stdout = f"1\t{match}/01.flac\n1\t{match}/02.flac\n"
                 return MagicMock(returncode=0, stdout=stdout, stderr="")
             return MagicMock(returncode=0, stdout="", stderr="")
 
@@ -1260,7 +1260,8 @@ def test_new_album_still_imports_normally(tmp_path):
     assert not log_contains(cfg, "already in library")
 
 
-def test_mixed_new_and_duplicate_in_one_run(tmp_path):
+@pytest.mark.parametrize("fuller", [False, True])
+def test_mixed_new_and_duplicate_in_one_run(tmp_path, fuller):
     """One new album + one duplicate in a flat Import: the new one imports, the
     duplicate moves aside — both handled in a single run (per-album batching)."""
     cfg = _make_config(tmp_path)
@@ -1272,6 +1273,11 @@ def test_mixed_new_and_duplicate_in_one_run(tmp_path):
                                         "discnumber": 1, "disctotal": 1})
     _write_flac(imp / "dup.flac", tags={"albumartist": "Radiohead", "album": "Kid A",
                                         "discnumber": 1, "disctotal": 1})
+
+    if fuller:
+        _xld_log(cfg.trigger, "Radiohead", "Kid A")
+        _xld_log(imp / "new.log", "Fresh", "Debut")
+        _write_flac(imp / "extra.flac", tags={"albumartist": "Radiohead", "album": "Kid A"})
 
     cfg.spindlebot_cfg = MagicMock()
 
@@ -1311,7 +1317,7 @@ def test_mixed_new_and_duplicate_in_one_run(tmp_path):
             artist = _query_value(argv, "albumartist:")
             if artist == "Radiohead":
                 return MagicMock(returncode=0,
-                                 stdout="/lib/Radiohead/Kid A/01.flac\n", stderr="")
+                                 stdout="1\t/lib/Radiohead/Kid A/01.flac\n", stderr="")
             return MagicMock(returncode=0, stdout="", stderr="")
 
         return MagicMock(returncode=0, stdout="", stderr="")
@@ -1328,6 +1334,11 @@ def test_mixed_new_and_duplicate_in_one_run(tmp_path):
         result = ImportRunner(cfg).run()
 
     assert result.success
+    if fuller:
+        assert (imp / "dup.flac").exists()
+        assert cfg.trigger.exists()
+        assert (cfg.archive / "new.log").exists()
+        return
     # Duplicate moved aside.
     assert not (imp / "dup.flac").exists()
     assert (cfg.duplicates_dir / "Radiohead" / "Kid A" / "dup.flac").exists()
@@ -1416,6 +1427,7 @@ def test_xld_completeness_distinguishes_verified_data_session(tmp_path, gap, con
 
 
 def test_successful_retry_supersedes_cancelled_report_for_same_disc(tmp_path):
+    import os
     cfg = _make_config(tmp_path)
     _init_db(cfg)
     for name, cancelled in [("Failed.log", True), ("Retry.log", False)]:
@@ -1426,6 +1438,8 @@ def test_successful_retry_supersedes_cancelled_report_for_same_disc(tmp_path):
             + ("(cancelled by user)\n" if cancelled else "")
             + "No errors occurred"
         )))
+        stamp = 1 if cancelled else 2
+        os.utime(path, (stamp, stamp))
     cfg.trigger = cfg.import_dir / "Retry.log"
     _write_flac(cfg.import_dir / "01.flac", tags={"albumartist": "The Beatles", "album": "Revolver"})
     imported = []
@@ -1789,3 +1803,72 @@ def test_force_still_archives_the_log(tmp_path):
     assert result.success
     assert (cfg.archive / "Forced.log").exists()
     assert not list(imp.glob("*.log")), "a surviving log would re-fire the watcher"
+
+
+def test_directory_with_unfinished_anonymous_report_is_held(tmp_path):
+    cfg = _make_config(tmp_path)
+    cfg.trigger = cfg.import_dir
+    (cfg.import_dir / "rip.log").write_text("X Lossless Decoder version 20250302\n")
+    _write_flac(cfg.import_dir / "one.flac", tags={"album": "Set"})
+    with patch(_PRETAG) as pretag, patch(_SUBPROCESS):
+        ImportRunner(cfg).run()
+    pretag.assert_not_called()
+
+
+@pytest.mark.parametrize("cancel_latest", [True, False])
+def test_hold_new_cancellation_or_missing_multidisc_audio(tmp_path, cancel_latest):
+    import os
+    cfg = _make_config(tmp_path)
+    for n in (1, 2):
+        log = cfg.import_dir / f"disc{n}.log"
+        _xld_log(log, "Band", "Set")
+        disc = 1 if cancel_latest else n
+        count = 1 if cancel_latest else 2
+        toc = "".join(f"{i} | 00:00:00 | 01:00:00 | 0 | 4499\nTrack {i:02}\n"
+                      for i in range(1, count + 1))
+        marker = "cancelled by user" if n == 2 and cancel_latest else ""
+        log.write_text(log.read_text().replace("No errors occurred",
+            f"{toc}AccurateRip Summary (DiscID: disc-{disc})\n{marker}"))
+        os.utime(log, (n, n))
+        cfg.trigger = log
+    for i in range(1 if cancel_latest else 3):
+        _write_flac(cfg.import_dir / f"{i}.flac", tags={
+            "albumartist": "Band", "album": "Set", "discnumber": 1 if i < 2 else 2,
+            "disctotal": 1 if cancel_latest else 2,
+        })
+    with patch(_PRETAG) as pretag, patch(_SUBPROCESS):
+        ImportRunner(cfg).run()
+    pretag.assert_not_called()
+
+
+def test_failed_verification_after_move_is_an_error(tmp_path):
+    cfg = _make_config(tmp_path)
+    cfg.trigger.touch()
+    audio = cfg.import_dir / "track.flac"
+    _write_flac(audio, tags={"album": "Set"})
+
+    def beet(argv, **kwargs):
+        if argv[1] == "import":
+            audio.rename(tmp_path / audio.name)
+        return MagicMock(returncode=int(argv[1] == "ls"), stdout="", stderr="")
+
+    with patch(_PRETAG), patch(_SUBPROCESS, side_effect=beet):
+        result = ImportRunner(cfg).run()
+    assert not result.success
+    assert cfg.trigger.exists()
+
+
+def test_two_catalog_albums_cannot_combine_to_outnumber_retry(tmp_path):
+    cfg = _make_config(tmp_path)
+    cfg.trigger.touch()
+    for n in range(2):
+        _write_flac(cfg.import_dir / f"{n}.flac", tags={"albumartist": "Band", "album": "Set"})
+
+    def beet(argv, **kwargs):
+        rows = "42\t/lib/A/1.flac\n43\t/lib/B/1.flac\n" if any(
+            arg.startswith("added:..") for arg in argv) else ""
+        return MagicMock(returncode=0, stdout=rows, stderr="")
+
+    with patch(_PRETAG), patch(_SUBPROCESS, side_effect=beet):
+        ImportRunner(cfg).run()
+    assert len(list(cfg.import_dir.glob("*.flac"))) == 2

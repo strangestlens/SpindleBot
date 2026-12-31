@@ -53,7 +53,7 @@ from spindlebot.disc import (
     group_by_album,
     normalize_for_match,
     parse_xld_log,
-    xld_log_disc_id,
+    xld_batch_problem,
     xld_log_problem,
 )
 from spindlebot.pipeline.stages.notify import notify
@@ -135,6 +135,7 @@ class _AlbumBatch:
     source_files: list[Path]
     staged_dir: Optional[Path] = None
     log_paths: list[Path] = field(default_factory=list)
+    imported: bool = False
 
 
 @dataclass
@@ -247,30 +248,19 @@ class ImportRunner:
             ready, held = self._gate_on_logs(ready, album_dir)
             validated: list[_AlbumBatch] = []
             invalid: list[str] = []
+            # An unfinished header cannot yet be matched to a batch.
+            # Keep the directory intact until it can be attributed safely.
+            unknown_problem = next((
+                problem for path in album_dir.glob("*.log")
+                if parse_xld_log(path) is None and (problem := xld_log_problem(path))
+            ), None)
             for batch in ready:
                 logs = batch.log_paths or ([trigger] if has_log else [])
-                disc_ids = {log: xld_log_disc_id(log) for log in logs}
-                completed_ids = {
-                    disc_ids[log] for log in logs
-                    if disc_ids[log] and not xld_log_problem(log)
-                }
-                one_disc = len(logs) == 1 or (
-                    None not in disc_ids.values() and len(set(disc_ids.values())) == 1
-                )
-                problems = [
-                    problem for log in logs
-                    # A successful retry supersedes a failed log only for the
-                    # exact same DiscID; a complete disc 2 cannot release a
-                    # cancelled disc 1 from a multi-disc set.
-                    if not (xld_log_problem(log) and disc_ids[log] in completed_ids)
-                    if (problem := xld_log_problem(
-                        log, available_tracks=len(batch.source_files) if one_disc else None
-                    ))
-                ]
-                if problems:
-                    invalid.extend(problems)
+                problem = unknown_problem or xld_batch_problem(logs, len(batch.source_files))
+                if problem:
+                    invalid.append(problem)
                     self._log(
-                        f"⚠  [{batch.label}]: {problems[0]} — keeping files in Import; "
+                        f"⚠  [{batch.label}]: {problem} — keeping files in Import; "
                         "re-rip the disc or use --force to import deliberately"
                     )
                 else:
@@ -335,7 +325,7 @@ class ImportRunner:
         # A skipped duplicate/no-op has no newly imported rows to move, tag,
         # promote, or sync. In particular, do not turn a handled duplicate into
         # a misleading "beet move ... No matching items found" failure.
-        if not any(stage.name == "multidisc" for stage in result.stages):
+        if not any(batch.imported for batch in ready):
             result.success = True
             return result
 
@@ -492,8 +482,10 @@ class ImportRunner:
         # would re-fire on it forever.
         if has_log:
             cfg.archive.mkdir(parents=True, exist_ok=True)
-            imported_logs = {p for b in ready for p in b.log_paths}
-            to_archive = sorted(imported_logs) or sorted(cfg.import_dir.glob("*.log"))
+            imported_logs = {p for b in ready if b.imported for p in b.log_paths}
+            to_archive = sorted(imported_logs)
+            if not any(b.log_paths for b in batches) and all(b.imported for b in batches):
+                to_archive = sorted(cfg.import_dir.glob("*.log"))
             for logfile in to_archive:
                 if not logfile.exists():
                     continue
@@ -875,15 +867,13 @@ class ImportRunner:
             # `beet ls` itself failed — we CANNOT tell whether items were added.
             # Treat as unknown, never as "nothing imported": skip duplicate
             # handling entirely and leave the files in Import untouched.
-            self._log(
-                f"⚠  {batch.label} — could not verify import result "
-                "(beet ls failed); leaving files in Import"
-            )
+            intact = bool(batch.source_files) and all(p.is_file() for p in batch.source_files)
+            self._log(f"⚠  {batch.label} — could not verify import result "
+                      "(beet ls failed); inspect the library before retrying")
             result.stages.append(
-                StageResult("duplicate_check", success=True,
-                            message="unknown: beet ls failed")
+                StageResult("duplicate_check", success=intact, message="unknown: beet ls failed")
             )
-            return True
+            return intact
         if not new_paths:
             self._handle_no_new_items(batch, import_start, result)
             # A duplicate (or an unmatched no-op) produced no rows to fix.
@@ -891,6 +881,7 @@ class ImportRunner:
 
         # Stage 6: multidisc fix — disc count read from THIS album's files,
         # captured before the import moved them (see the top of this method).
+        batch.imported = True
         self._fix_multidisc(actual_discs, import_start)
         result.stages.append(StageResult("multidisc", success=True))
         return True
@@ -931,16 +922,18 @@ class ImportRunner:
             return None
 
         proc = subprocess.run(
-            [str(cfg.beet), "ls", "-f", "$path", *query],
+            [str(cfg.beet), "ls", "-f", "$album_id\t$path", *query],
             capture_output=True,
             text=True,
         )
         if proc.returncode != 0:
             return None
-        paths = [p for p in proc.stdout.strip().splitlines() if p]
-        if not paths:
+        rows = [line.partition("\t") for line in proc.stdout.splitlines() if line]
+        if not rows or any(not aid.isdecimal() or not path for aid, _, path in rows):
             return None
-        return str(Path(paths[0]).parent), len(paths)
+        if len({aid for aid, _, _ in rows}) != 1:
+            return None
+        return str(Path(rows[0][2]).parent), len(rows)
 
     @staticmethod
     def _batch_album_ids(batch: _AlbumBatch) -> tuple[str, str, str]:
