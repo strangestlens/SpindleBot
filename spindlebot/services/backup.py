@@ -1,4 +1,5 @@
 """Opt-in database snapshots and offline recovery into a fresh file."""
+import fcntl
 import os
 import re
 import time
@@ -38,6 +39,18 @@ def backup(source: Path, folder: Path | None, keep: int) -> Path:
         raise ValueError("core.snapshot_keep must be a positive integer")
     if source.resolve().parent == folder.resolve():
         raise ValueError("Use a dedicated snapshot directory separate from the live database")
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("Snapshot directory already in use") from exc
+        return _publish(source, folder, keep)
+    finally:
+        os.close(fd)
+
+
+def _publish(source: Path, folder: Path, keep: int) -> Path:
     with TemporaryDirectory(dir=folder) as staging:
         temp = Path(staging) / "copy.db"
         temp.touch(mode=0o600)
@@ -54,9 +67,15 @@ def backup(source: Path, folder: Path | None, keep: int) -> Path:
 
 
 def restore(snapshot: Path, output: Path, live: Path) -> Path:
+    suffixes = ("-wal", "-shm", "-journal")
+    # Reserve sidecar names even when a writer has yet to create them.
+    for database in (live, live.resolve(), snapshot, snapshot.resolve()):
+        if (output.parent.resolve() == database.parent.resolve()
+                and output.name.casefold() in {database.name.casefold() + s for s in ("", *suffixes)}):
+            raise ValueError("Recovery target is a database or a reserved SQLite sidecar")
     if output.resolve() == live.resolve():
         raise ValueError("Choose a recovery file separate from core.db_path")
-    if any(Path(str(output) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+    if any(Path(str(output) + suffix).exists() for suffix in suffixes):
         raise ValueError("Recovery path has existing SQLite sidecars")
     with TemporaryDirectory(dir=output.parent) as staging:
         temp = Path(staging) / "copy.db"

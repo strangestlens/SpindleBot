@@ -137,3 +137,52 @@ def test_future_schema_never_replaces_known_good_snapshots(library):
         conn.execute("PRAGMA user_version=9999")
     assert cli.main(["sb", "backup"]) != 0
     assert set(folder.iterdir()) == previous
+
+
+@pytest.mark.parametrize("ddl", [
+    "DROP TABLE pending_action",
+    "ALTER TABLE note_revision RENAME COLUMN body TO unreadable",
+])
+def test_incomplete_schema_cannot_rotate_good_copy(library, ddl):
+    db, folder = library
+    with closing(open_db(db)) as conn:
+        conn.execute(ddl)
+    assert cli.main(["sb", "backup"]) != 0
+    assert not list(folder.iterdir())
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal", "-WAL"])
+def test_restore_rejects_live_sidecar_names(library, suffix):
+    db, folder = library
+    snapshot = folder / "snapshot.db"
+    open_db(snapshot).close()
+    output = str(db) + suffix
+    assert cli.main(["sb", "restore", str(snapshot), "--output", output]) != 0
+    assert not Path(output).exists()
+
+
+def test_backup_refuses_concurrent_rotation(library):
+    import fcntl
+
+    db, folder = library
+    open_db(db).close()
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert cli.main(["sb", "backup"]) != 0
+        assert not list(folder.iterdir())
+    finally:
+        os.close(fd)
+
+
+def test_backup_bounds_lock_retries(library, monkeypatch):
+    from spindlebot.db import connection
+
+    db, folder = library
+    open_db(db).close()
+    monkeypatch.setattr(connection, "LOCK_RETRIES", 0, raising=False)
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("BEGIN EXCLUSIVE")
+        assert cli.main(["sb", "backup"]) != 0
+    assert not list(folder.iterdir())
