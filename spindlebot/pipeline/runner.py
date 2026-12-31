@@ -53,6 +53,8 @@ from spindlebot.disc import (
     group_by_album,
     normalize_for_match,
     parse_xld_log,
+    xld_batch_problem,
+    xld_log_problem,
 )
 from spindlebot.pipeline.stages.notify import notify
 from spindlebot.pipeline.stages.pretag import posttag, pretag
@@ -133,6 +135,7 @@ class _AlbumBatch:
     source_files: list[Path]
     staged_dir: Optional[Path] = None
     log_paths: list[Path] = field(default_factory=list)
+    imported: bool = False
 
 
 @dataclass
@@ -243,6 +246,26 @@ class ImportRunner:
             self._log("⏭  log check skipped (--force)", echo=False)
         else:
             ready, held = self._gate_on_logs(ready, album_dir)
+            validated: list[_AlbumBatch] = []
+            invalid: list[str] = []
+            # An unfinished header cannot yet be matched to a batch.
+            # Keep the directory intact until it can be attributed safely.
+            anonymous = [path for path in album_dir.glob("*.log") if parse_xld_log(path) is None]
+            unknown_problem = next((
+                problem for path in anonymous if (problem := xld_log_problem(path))
+            ), None)
+            for batch in ready:
+                logs = list(dict.fromkeys([*batch.log_paths, *anonymous]))
+                problem = unknown_problem or xld_batch_problem(logs, batch.source_files)
+                if problem:
+                    invalid.append(problem)
+                    self._log(
+                        f"⚠  [{batch.label}]: {problem} — keeping files in Import; "
+                        "re-rip the disc or use --force to import deliberately"
+                    )
+                else:
+                    validated.append(batch)
+            ready = validated
             for batch in held:
                 self._log(
                     f"⏸  [{batch.label}]: no completed .log yet — waiting for the rip"
@@ -252,7 +275,8 @@ class ImportRunner:
             if not ready:
                 result.success = True
                 result.stages.append(
-                    StageResult("log_check", success=True, message="waiting on .log")
+                    StageResult("log_check", success=True, skipped=True,
+                                message="held: " + invalid[0] if invalid else "waiting on .log")
                 )
                 return result
             result.stages.append(StageResult("log_check", success=True))
@@ -284,8 +308,9 @@ class ImportRunner:
         # per-album multidisc fix. run_start scopes the later move/posttag/fetch
         # to everything imported in this run.
         run_start = datetime.now().strftime('%Y-%m-%dT%H:%M:%S')
+        seen_paths: set[str] = set()
         for batch in ready:
-            if not self._import_one_album(batch, result):
+            if not self._import_one_album(batch, result, seen_paths):
                 # Put every staged rip back in Import before bailing out — the
                 # files must never be left in a scratch dir the watcher and the
                 # user both ignore.
@@ -297,6 +322,13 @@ class ImportRunner:
         for batch in ready:
             self._clear_staging(batch)
         self._clear_run_dir(run_dir)
+
+        # A skipped duplicate/no-op has no newly imported rows to move, tag,
+        # promote, or sync. In particular, do not turn a handled duplicate into
+        # a misleading "beet move ... No matching items found" failure.
+        if not any(batch.imported for batch in ready):
+            result.success = True
+            return result
 
         # Get artist/album name for notification (first album alphabetically).
         ls_proc = subprocess.run(
@@ -451,8 +483,10 @@ class ImportRunner:
         # would re-fire on it forever.
         if has_log:
             cfg.archive.mkdir(parents=True, exist_ok=True)
-            imported_logs = {p for b in ready for p in b.log_paths}
-            to_archive = sorted(imported_logs) or sorted(cfg.import_dir.glob("*.log"))
+            imported_logs = {p for b in ready if b.imported for p in b.log_paths}
+            to_archive = sorted(imported_logs)
+            if not any(b.log_paths for b in batches) and all(b.imported for b in batches):
+                to_archive = sorted(cfg.import_dir.glob("*.log"))
             for logfile in to_archive:
                 if not logfile.exists():
                     continue
@@ -778,7 +812,9 @@ class ImportRunner:
                 return f"{aa} - {al}".strip(" -")
         return ""
 
-    def _import_one_album(self, batch: _AlbumBatch, result: ImportResult) -> bool:
+    def _import_one_album(
+        self, batch: _AlbumBatch, result: ImportResult, seen_paths: set[str] | None = None,
+    ) -> bool:
         """Import a single album batch + apply its per-album multidisc fix.
 
         Returns True on success, False on beet-import failure (caller aborts).
@@ -834,22 +870,27 @@ class ImportRunner:
             # `beet ls` itself failed — we CANNOT tell whether items were added.
             # Treat as unknown, never as "nothing imported": skip duplicate
             # handling entirely and leave the files in Import untouched.
-            self._log(
-                f"⚠  {batch.label} — could not verify import result "
-                "(beet ls failed); leaving files in Import"
-            )
+            intact = bool(batch.source_files) and all(p.is_file() for p in batch.source_files)
+            self._log(f"⚠  {batch.label} — could not verify import result "
+                      "(beet ls failed); inspect the library before retrying")
             result.stages.append(
-                StageResult("duplicate_check", success=True,
-                            message="unknown: beet ls failed")
+                StageResult("duplicate_check", success=intact, message="unknown: beet ls failed")
             )
-            return True
-        if not new_paths:
+            return intact
+        # Beets timestamps have second granularity. Exclude paths already
+        # attributed to a sibling in the same import run.
+        fresh = set(new_paths)
+        if seen_paths is not None:
+            fresh.difference_update(seen_paths)
+            seen_paths.update(new_paths)
+        if not fresh:
             self._handle_no_new_items(batch, import_start, result)
             # A duplicate (or an unmatched no-op) produced no rows to fix.
             return True
 
         # Stage 6: multidisc fix — disc count read from THIS album's files,
         # captured before the import moved them (see the top of this method).
+        batch.imported = True
         self._fix_multidisc(actual_discs, import_start)
         result.stages.append(StageResult("multidisc", success=True))
         return True
@@ -890,16 +931,18 @@ class ImportRunner:
             return None
 
         proc = subprocess.run(
-            [str(cfg.beet), "ls", "-f", "$path", *query],
+            [str(cfg.beet), "ls", "-f", "$album_id\t$path", *query],
             capture_output=True,
             text=True,
         )
         if proc.returncode != 0:
             return None
-        paths = [p for p in proc.stdout.strip().splitlines() if p]
-        if not paths:
+        rows = [line.partition("\t") for line in proc.stdout.splitlines() if line]
+        if not rows or any(not aid.isdecimal() or not path for aid, _, path in rows):
             return None
-        return str(Path(paths[0]).parent), len(paths)
+        if len({aid for aid, _, _ in rows}) != 1:
+            return None
+        return str(Path(rows[0][2]).parent), len(rows)
 
     @staticmethod
     def _batch_album_ids(batch: _AlbumBatch) -> tuple[str, str, str]:
@@ -938,6 +981,17 @@ class ImportRunner:
         aa, al, _ = self._batch_album_ids(batch)
         artist = aa or "Unknown Artist"
         album = al or "Unknown Album"
+        if len(batch.source_files) > track_count:
+            self._unstage_batch(batch)
+            message = (
+                f"{artist} – {album}: library has {track_count} tracks but this rip has "
+                f"{len(batch.source_files)} — keeping the fuller rip in Import for recovery"
+            )
+            self._log(f"⚠  {message}")
+            result.stages.append(StageResult("duplicate_check", success=True, message=message))
+            if self.cfg.spindlebot_cfg is not None:
+                notify("Incomplete library album", message, self.cfg.spindlebot_cfg)
+            return
         self._log(
             f"⏭  {artist} – {album} — already in library "
             f"({track_count} track{'s' if track_count != 1 else ''} on {existing_dir}); "
@@ -969,7 +1023,7 @@ class ImportRunner:
         """
         dest_dir = self.cfg.duplicates_dir / _safe_name(artist) / _safe_name(album)
         dest_dir.mkdir(parents=True, exist_ok=True)
-        for src in batch.source_files:
+        for src in [*batch.source_files, *batch.log_paths]:
             if not src.exists():
                 continue
             dest = dest_dir / src.name

@@ -505,10 +505,18 @@ def test_mixed_import_per_album_disctotal_is_correct(tmp_path):
         seen_disc_counts.append(actual_discs)
         return real_fix(self, actual_discs, import_start)
 
+    def consuming_beet(argv, *args, **kwargs):
+        # Each real imported album adds distinct catalog paths, even when
+        # two batches share one timestamp.
+        proc = _consuming_import_stub_beet(argv, *args, **kwargs)
+        if argv[1] == "ls" and proc.stdout:
+            proc.stdout = f"/lib/album-{len(seen_disc_counts)}/track.flac\n"
+        return proc
+
     with patch(_PRETAG, return_value=True), \
          patch(_POSTTAG, return_value=0), \
          patch.object(ImportRunner, "_fix_multidisc", _capture_fix), \
-         patch(_SUBPROCESS, side_effect=_consuming_import_stub_beet):
+         patch(_SUBPROCESS, side_effect=consuming_beet):
         result = ImportRunner(cfg).run()
 
     assert result.success
@@ -1069,7 +1077,7 @@ def _make_beet_fake(existing: dict[str, str]):
             mbid = _query_value(argv, "mb_albumid:")
             match = existing.get(artist) or (existing.get(mbid) if mbid else None)
             if match:
-                stdout = f"{match}/01.flac\n{match}/02.flac\n"
+                stdout = f"1\t{match}/01.flac\n1\t{match}/02.flac\n"
                 return MagicMock(returncode=0, stdout=stdout, stderr="")
             return MagicMock(returncode=0, stdout="", stderr="")
 
@@ -1260,7 +1268,8 @@ def test_new_album_still_imports_normally(tmp_path):
     assert not log_contains(cfg, "already in library")
 
 
-def test_mixed_new_and_duplicate_in_one_run(tmp_path):
+@pytest.mark.parametrize("fuller", [False, True])
+def test_mixed_new_and_duplicate_in_one_run(tmp_path, fuller):
     """One new album + one duplicate in a flat Import: the new one imports, the
     duplicate moves aside — both handled in a single run (per-album batching)."""
     cfg = _make_config(tmp_path)
@@ -1272,6 +1281,11 @@ def test_mixed_new_and_duplicate_in_one_run(tmp_path):
                                         "discnumber": 1, "disctotal": 1})
     _write_flac(imp / "dup.flac", tags={"albumartist": "Radiohead", "album": "Kid A",
                                         "discnumber": 1, "disctotal": 1})
+
+    if fuller:
+        _xld_log(cfg.trigger, "Radiohead", "Kid A", tracks=2)
+        _xld_log(imp / "new.log", "Fresh", "Debut")
+        _write_flac(imp / "extra.flac", tags={"albumartist": "Radiohead", "album": "Kid A"})
 
     cfg.spindlebot_cfg = MagicMock()
 
@@ -1311,7 +1325,7 @@ def test_mixed_new_and_duplicate_in_one_run(tmp_path):
             artist = _query_value(argv, "albumartist:")
             if artist == "Radiohead":
                 return MagicMock(returncode=0,
-                                 stdout="/lib/Radiohead/Kid A/01.flac\n", stderr="")
+                                 stdout="1\t/lib/Radiohead/Kid A/01.flac\n", stderr="")
             return MagicMock(returncode=0, stdout="", stderr="")
 
         return MagicMock(returncode=0, stdout="", stderr="")
@@ -1328,6 +1342,11 @@ def test_mixed_new_and_duplicate_in_one_run(tmp_path):
         result = ImportRunner(cfg).run()
 
     assert result.success
+    if fuller:
+        assert (imp / "dup.flac").exists()
+        assert cfg.trigger.exists()
+        assert (cfg.archive / "new.log").exists()
+        return
     # Duplicate moved aside.
     assert not (imp / "dup.flac").exists()
     assert (cfg.duplicates_dir / "Radiohead" / "Kid A" / "dup.flac").exists()
@@ -1347,15 +1366,149 @@ def test_mixed_new_and_duplicate_in_one_run(tmp_path):
 # albums silently lost 4 of 5 tracks while the run reported success.
 
 
-def _xld_log(path: Path, artist: str, album: str) -> None:
+def _xld_log(path: Path, artist: str, album: str, tracks: int = 1) -> None:
     """Write a minimal XLD log with the real header shape."""
     path.write_text(
         "X Lossless Decoder version 20250302 (157.2)\n\n"
         "XLD extraction logfile from 2026-08-09 22:46:09 -0400\n\n"
         f"{artist} / {album}\n\n"
-        "Used drive : HL-DT-ST DVDRAM GP75N (revision 1.01)\n",
+        "Used drive : HL-DT-ST DVDRAM GP75N (revision 1.01)\n\n"
+        + "".join(f" {n} | 00:00:00 | 01:00:00 | 0 | 4499\nTrack {n:02}\n"
+                  for n in range(1, tracks + 1))
+        + "No errors occurred\n\nEnd of status report\n",
         encoding="utf-8",
     )
+
+
+@pytest.mark.parametrize("report,tracks", [
+    ("No errors occurred\nEnd of status report\n", 1),
+    ("Track 03\n    (cancelled by user)\nNo errors occurred\nEnd of status report\n", 2),
+    ("TOC of the extracted CD\n 1 | 00:00:00 | 01:00:00 | 0 | 4499\n"
+     " 2 | 01:00:00 | 01:00:00 | 4500 | 8999\nTrack 01\nEnd of status report\n", 1),
+    ("TOC of the extracted CD\n 1 | 00:00:00 | 01:00:00 | 0 | 4499\n"
+     " 2 | 01:00:00 | 01:00:00 | 4500 | 8999\nTrack 01\nTrack 02\n"
+     "End of status report\n", 1),
+    ("Track 01\nRead error : 1\nEnd of status report\n", 1),
+    ("Track 01\n", 1),
+])
+def test_unsuccessful_xld_report_never_imports_or_syncs(tmp_path, report, tracks):
+    cfg = _make_config(tmp_path)
+    _xld_log(cfg.trigger, "The Beatles", "Revolver", tracks=0)
+    header = cfg.trigger.read_text().split("No errors occurred")[0]
+    cfg.trigger.write_text(header + report)
+    for i in range(tracks):
+        _write_flac(cfg.import_dir / f"{i+1:02}.flac", tags={
+            "albumartist": "The Beatles", "album": "Revolver",
+            "discnumber": 1, "disctotal": 1,
+        })
+    with patch(_PRETAG) as pretag_mock, patch(_SUBPROCESS) as beet, \
+         patch("spindlebot.pipeline.runner.ImportRunner._default_sync_runner") as sync:
+        result = ImportRunner(cfg).run()
+    assert result.success  # held deliberately; no destructive/import stages ran
+    pretag_mock.assert_not_called()
+    beet.assert_not_called()
+    sync.assert_not_called()
+    assert cfg.trigger.exists()
+    assert len(list(cfg.import_dir.glob("*.flac"))) == tracks
+    assert log_contains(cfg, "keeping files in Import")
+
+
+@pytest.mark.parametrize("gap,confirmed,problem", [
+    (11400, True, False),  # CD Extra data session, both audio tracks verified
+    (0, True, True),      # ordinary missing final audio track
+    (11400, False, True), # session inference alone must not bypass completeness
+])
+def test_xld_completeness_distinguishes_verified_data_session(tmp_path, gap, confirmed, problem):
+    from spindlebot.disc import xld_log_problem
+
+    path = tmp_path / "enhanced.log"
+    path.write_text(
+        "X Lossless Decoder version 20250302\n\nArtist / Enhanced Album\n"
+        "TOC of the extracted CD\n"
+        " 1 | 00:00:00 | 01:00:00 | 0 | 4499\n"
+        " 2 | 01:00:00 | 01:00:00 | 4500 | 8999\n"
+        f" 3 | 04:32:00 | 01:00:00 | {9000 + gap} | {13499 + gap}\n"
+        + ("AccurateRip Summary (DiscID: enhanced)\n"
+           " Track 01 : OK (v1, confidence 10)\n Track 02 : OK (v1, confidence 10)\n"
+           " ->All tracks accurately ripped.\n" if confirmed else "")
+        + "Track 01\n Filename : 01.flac\nTrack 02\n Filename : 02.flac\n"
+        "No errors occurred\nEnd of status report\n"
+    )
+    assert bool(xld_log_problem(path, available_tracks=2)) is problem
+
+
+def test_successful_retry_supersedes_cancelled_report_for_same_disc(tmp_path):
+    import os
+    cfg = _make_config(tmp_path)
+    _init_db(cfg)
+    for name, cancelled in [("Failed.log", True), ("Retry.log", False)]:
+        path = cfg.import_dir / name
+        _xld_log(path, "The Beatles", "Revolver")
+        path.write_text(path.read_text().replace("No errors occurred", (
+            "AccurateRip Summary (DiscID: same-disc)\n"
+            + ("(cancelled by user)\n" if cancelled else "")
+            + "No errors occurred"
+        )))
+        stamp = 1 if cancelled else 2
+        os.utime(path, (stamp, stamp))
+    cfg.trigger = cfg.import_dir / "Retry.log"
+    _write_flac(cfg.import_dir / "01.flac", tags={"albumartist": "The Beatles", "album": "Revolver"})
+    imported = []
+    with patch(_PRETAG), patch(_POSTTAG), \
+         patch(_SUBPROCESS, side_effect=_recording_stub_beet(imported)):
+        result = ImportRunner(cfg).run()
+    assert result.success and len(imported) == 1
+    assert (cfg.archive / "Failed.log").exists()
+    assert (cfg.archive / "Retry.log").exists()
+
+
+def test_complete_disc_cannot_release_cancelled_sibling(tmp_path):
+    cfg = _make_config(tmp_path)
+    for n in (1, 2):
+        path = cfg.import_dir / f"Disc{n}.log"
+        _xld_log(path, "Artist", "Double Album")
+        path.write_text(path.read_text().replace("No errors occurred", (
+            f"AccurateRip Summary (DiscID: disc-{n})\n"
+            + ("(cancelled by user)\n" if n == 1 else "") + "No errors occurred"
+        )))
+        _write_flac(cfg.import_dir / f"disc{n}.flac", tags={
+            "albumartist": "Artist", "album": "Double Album", "discnumber": n, "disctotal": 2,
+        })
+    cfg.trigger = cfg.import_dir / "Disc2.log"
+    with patch(_SUBPROCESS) as beet:
+        ImportRunner(cfg).run()
+    beet.assert_not_called()
+    assert log_contains(cfg, "cancelled")
+
+
+def test_fuller_retry_is_retained_in_import_instead_of_duplicates(tmp_path):
+    cfg = _make_config(tmp_path)
+    cfg.trigger.touch()
+    for n in range(3):
+        _write_flac(cfg.import_dir / f"{n}.flac", tags={"albumartist": "Radiohead", "album": "Kid A"})
+    with patch(_PRETAG), patch(_POSTTAG), patch(_SUBPROCESS, side_effect=_make_beet_fake(
+        {"Radiohead": "/Volumes/RetentionDrive/Music/Radiohead/Kid A"}
+    )) as beet:
+        result = ImportRunner(cfg).run()
+    assert result.success
+    assert len(list(cfg.import_dir.glob("*.flac"))) == 3
+    assert not list(cfg.duplicates_dir.rglob("*.flac"))
+    assert log_contains(cfg, "library has 2 tracks but this rip has 3")
+    assert not any(call.args[0][1] == "move" for call in beet.call_args_list)
+
+
+def test_true_duplicate_parks_its_log_and_skips_empty_move(tmp_path):
+    cfg = _make_config(tmp_path)
+    _xld_log(cfg.trigger, "Radiohead", "Kid A")
+    _write_flac(cfg.import_dir / "dup.flac", tags={"albumartist": "Radiohead", "album": "Kid A"})
+    with patch(_PRETAG), patch(_POSTTAG), patch(_SUBPROCESS, side_effect=_make_beet_fake(
+        {"Radiohead": "/Volumes/RetentionDrive/Music/Radiohead/Kid A"}
+    )) as beet:
+        result = ImportRunner(cfg).run()
+    assert result.success
+    assert (cfg.duplicates_dir / "Radiohead" / "Kid A" / "Album.log").exists()
+    assert not cfg.trigger.exists()
+    assert not any(call.args[0][1] == "move" for call in beet.call_args_list)
 
 
 def test_mixed_import_never_passes_a_bare_file_to_beet(tmp_path):
@@ -1661,3 +1814,122 @@ def test_force_still_archives_the_log(tmp_path):
     assert result.success
     assert (cfg.archive / "Forced.log").exists()
     assert not list(imp.glob("*.log")), "a surviving log would re-fire the watcher"
+
+
+def test_directory_with_unfinished_anonymous_report_is_held(tmp_path):
+    cfg = _make_config(tmp_path)
+    cfg.trigger = cfg.import_dir
+    (cfg.import_dir / "rip.log").write_text("X Lossless Decoder version 20250302\n")
+    _write_flac(cfg.import_dir / "one.flac", tags={"album": "Set"})
+    with patch(_PRETAG) as pretag, patch(_SUBPROCESS):
+        ImportRunner(cfg).run()
+    pretag.assert_not_called()
+
+
+@pytest.mark.parametrize("cancel_latest", [True, False])
+def test_hold_new_cancellation_or_missing_multidisc_audio(tmp_path, cancel_latest):
+    import os
+    cfg = _make_config(tmp_path)
+    for n in (1, 2):
+        log = cfg.import_dir / f"disc{n}.log"
+        _xld_log(log, "Band", "Set", tracks=0)
+        disc = 1 if cancel_latest else n
+        count = 1 if cancel_latest else 2
+        toc = "".join(f"{i} | 00:00:00 | 01:00:00 | 0 | 4499\nTrack {i:02}\n"
+                      for i in range(1, count + 1))
+        marker = "cancelled by user" if n == 2 and cancel_latest else ""
+        log.write_text(log.read_text().replace("No errors occurred",
+            f"{toc}AccurateRip Summary (DiscID: disc-{disc})\n{marker}"))
+        os.utime(log, (n, n))
+        cfg.trigger = log
+    for i in range(1 if cancel_latest else 3):
+        _write_flac(cfg.import_dir / f"{i}.flac", tags={
+            "albumartist": "Band", "album": "Set", "discnumber": 1 if i < 2 else 2,
+            "disctotal": 1 if cancel_latest else 2,
+        })
+    with patch(_PRETAG) as pretag, patch(_SUBPROCESS):
+        ImportRunner(cfg).run()
+    pretag.assert_not_called()
+
+
+def test_failed_verification_after_move_is_an_error(tmp_path):
+    cfg = _make_config(tmp_path)
+    cfg.trigger.touch()
+    audio = cfg.import_dir / "track.flac"
+    _write_flac(audio, tags={"album": "Set"})
+
+    def beet(argv, **kwargs):
+        if argv[1] == "import":
+            audio.rename(tmp_path / audio.name)
+        return MagicMock(returncode=int(argv[1] == "ls"), stdout="", stderr="")
+
+    with patch(_PRETAG), patch(_SUBPROCESS, side_effect=beet):
+        result = ImportRunner(cfg).run()
+    assert not result.success
+    assert cfg.trigger.exists()
+
+
+def test_two_catalog_albums_cannot_combine_to_outnumber_retry(tmp_path):
+    cfg = _make_config(tmp_path)
+    cfg.trigger.touch()
+    for n in range(2):
+        _write_flac(cfg.import_dir / f"{n}.flac", tags={"albumartist": "Band", "album": "Set"})
+
+    def beet(argv, **kwargs):
+        rows = "42\t/lib/A/1.flac\n43\t/lib/B/1.flac\n" if any(
+            arg.startswith("added:..") for arg in argv) else ""
+        return MagicMock(returncode=0, stdout=rows, stderr="")
+
+    with patch(_PRETAG), patch(_SUBPROCESS, side_effect=beet):
+        ImportRunner(cfg).run()
+    assert len(list(cfg.import_dir.glob("*.flac"))) == 2
+
+
+def test_multidisc_surplus_cannot_mask_missing_track(tmp_path):
+    cfg = _make_config(tmp_path)
+    for disc, present in [(1, 3), (2, 1)]:
+        cfg.trigger = cfg.import_dir / f"{disc}.log"
+        _xld_log(cfg.trigger, "Band", "Set", tracks=2)
+        for track in range(1, present + 1):
+            _write_flac(cfg.import_dir / f"{disc}-{track}.flac", tags={
+                "albumartist": "Band", "album": "Set", "discnumber": disc,
+                "disctotal": 2, "tracknumber": track,
+            })
+    with patch(_PRETAG) as pretag, patch(_SUBPROCESS):
+        ImportRunner(cfg).run()
+    pretag.assert_not_called()
+
+
+def test_anonymous_directory_report_requires_every_file(tmp_path):
+    cfg = _make_config(tmp_path)
+    cfg.trigger = cfg.import_dir
+    log = cfg.import_dir / "anonymous.log"
+    _xld_log(log, "Band", "Set", tracks=2)
+    log.write_text(log.read_text().replace("Band / Set", "Unknown"))
+    _write_flac(cfg.import_dir / "one.flac", tags={"album": "Set"})
+    with patch(_PRETAG) as pretag, patch(_SUBPROCESS):
+        ImportRunner(cfg).run()
+    pretag.assert_not_called()
+
+
+def test_same_second_previous_batch_cannot_mask_fuller_retry(tmp_path):
+    cfg = _make_config(tmp_path)
+    _init_db(cfg)
+    _xld_log(cfg.trigger, "A", "Fresh")
+    held = cfg.import_dir / "retry.log"
+    _xld_log(held, "B", "Retry", tracks=2)
+    for name, artist, album in [("a", "A", "Fresh"), ("b", "B", "Retry"), ("c", "B", "Retry")]:
+        _write_flac(cfg.import_dir / f"{name}.flac", tags={"albumartist": artist, "album": album})
+
+    def beet(argv, **kwargs):
+        rows = ""
+        if argv[1] == "ls":
+            rows = ("7\t/lib/Retry/01.flac\n" if any(a.startswith("added:..") for a in argv)
+                    else "/lib/Fresh/a.flac\n")
+        return MagicMock(returncode=0, stdout=rows, stderr="")
+
+    with patch(_PRETAG), patch(_POSTTAG), patch(_SUBPROCESS, side_effect=beet):
+        ImportRunner(cfg).run()
+    assert held.exists()
+    assert (cfg.archive / cfg.trigger.name).exists()
+    assert log_contains(cfg, "keeping the fuller rip")

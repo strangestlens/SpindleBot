@@ -196,6 +196,120 @@ def group_by_album(album_dir: str | Path) -> dict[str, list[Path]]:
     return groups
 
 
+def xld_batch_problem(logs: list[Path], files: list[Path]) -> str | None:
+    """Compare the latest reports with the audio tracks on each disc."""
+    reports: dict[str | Path, list[tuple[int, str]]] = {}
+    for path in logs:
+        try:
+            modified = path.stat().st_mtime_ns
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return "cannot read the rip log"
+        if not text.lstrip("\ufeff\n\r ").startswith("X Lossless Decoder"):
+            continue
+        match = re.search(r"AccurateRip Summary \(DiscID:\s*([^\s)]+)\)", text)
+        key = match.group(1) if match else path
+        reports.setdefault(key, []).append((modified, text))
+
+    expected_counts = []
+    for attempts in reports.values():
+        latest = max(mtime for mtime, _ in attempts)
+        counts = set()
+        for mtime, text in attempts:
+            if mtime != latest:
+                continue
+            problem = _report_problem(text)
+            if problem:
+                return problem
+            # A validated report has one Track section per audio track.
+            # The extra TOC entry on an Enhanced CD has no audio section.
+            counts.add(len(set(re.findall(r"^Track\s+(\d+)\s*$", text, re.MULTILINE))))
+        if len(counts) != 1:
+            return "ambiguous XLD retry reports"
+        expected_counts.append(counts.pop())
+    if not expected_counts:
+        return None
+
+    import mutagen
+
+    by_disc: dict[int, list[int | None]] = {}
+    for path in files:
+        try:
+            audio = mutagen.File(str(path), easy=True)
+            disc, _ = _parse_disc_tags(audio)
+            track = (audio.get("tracknumber") or [None])[0]
+            number = int(str(track).split("/")[0]) if track is not None else None
+        except (OSError, ValueError, TypeError, AttributeError, mutagen.MutagenError):
+            return "cannot verify XLD track tags"
+        by_disc.setdefault(disc, []).append(number)
+    # DiscIDs do not encode the album's disc order. Match the per-disc
+    # cardinalities and reject gaps or duplicates in numbered audio.
+    if sorted(map(len, by_disc.values())) != sorted(expected_counts):
+        return "audio files do not match the XLD track counts per disc"
+    for tracks in by_disc.values():
+        if any(t is not None for t in tracks) and set(tracks) != set(range(1, len(tracks) + 1)):
+            return "audio track numbers are missing or duplicated"
+    return None
+
+
+def xld_log_problem(log_path: str | Path, *, available_tracks: int | None = None) -> str | None:
+    """Explain a cancelled/incomplete XLD rip; unrelated logs stay compatible.
+
+    XLD writes a normal footer and even "No errors occurred" after cancellation.
+    Check cancellation and the actual extracted track sections against the TOC
+    before treating the log as a completion marker.
+    """
+    try:
+        text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "cannot read the rip log"
+    return _report_problem(text, available_tracks=available_tracks)
+
+
+def _report_problem(text: str, *, available_tracks: int | None = None) -> str | None:
+    if not text.lstrip("\ufeff\n\r ").startswith("X Lossless Decoder"):
+        return None
+    if "cancelled by user" in text.casefold() or "canceled by user" in text.casefold():
+        return "XLD rip was cancelled"
+    if "End of status report" not in text:
+        return "XLD report is unfinished"
+    if "some errors occurred" in text.casefold() or re.search(
+        r"^\s*(?:Read error|Damaged sector count)\s*:\s*[1-9]\d*", text, re.MULTILINE
+    ):
+        return "XLD reports extraction errors"
+    expected = set(re.findall(r"^\s*(\d+)\s*\|\s*\d+:\d+:\d+\s*\|", text, re.MULTILINE))
+    extracted = {str(int(n)) for n in re.findall(r"^Track\s+(\d+)\s*$", text, re.MULTILINE)}
+    expected = {str(int(n)) for n in expected}
+    if not expected or not extracted:
+        return "XLD report lacks a readable TOC or extracted tracks"
+    # CD Extra appends a data session 11,400 sectors after the audio lead-out.
+    # XLD lists that data track in the TOC but extracts only the audio. Require
+    # AccurateRip's complete-audio confirmation as well as the exact session
+    # gap, so skipping an ordinary final audio track still fails validation.
+    # https://musicbrainz.org/doc/Disc_ID_Calculation
+    toc = [tuple(map(int, row)) for row in re.findall(
+        r"^\s*(\d+)\s*\|\s*\d+:\d+:\d+\s*\|\s*\d+:\d+:\d+"
+        r"\s*\|\s*(\d+)\s*\|\s*(\d+)\s*$", text, re.MULTILINE
+    )]
+    verified = {str(int(n)) for n in re.findall(
+        r"^\s*Track\s+(\d+)\s*:\s*OK\b", text, re.MULTILINE
+    )}
+    if len(toc) >= 2:
+        last, previous = toc[-1], toc[-2]
+        audio_tracks = expected - {str(last[0])}
+        if (
+            last[1] - previous[2] - 1 == 11400
+            and extracted == audio_tracks == verified
+            and "All tracks accurately ripped." in text
+        ):
+            expected = audio_tracks
+    if expected and extracted != expected:
+        return f"XLD extracted {len(extracted)} of {len(expected)} tracks"
+    if expected and available_tracks is not None and available_tracks != len(expected):
+        return f"only {available_tracks} of {len(expected)} audio files are present"
+    return None
+
+
 def check_wait(album_dir_or_files: str | Path | list[Path]) -> str | None:
     """
     Return "WAIT:have:need" if discs are missing, None if import can proceed.
