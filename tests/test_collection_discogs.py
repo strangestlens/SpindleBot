@@ -119,6 +119,11 @@ def test_date_added_is_carried_through_verbatim(releases, items):
         assert item.date_added == by_id[item.source_id]
 
 
+def test_non_string_date_does_not_drop_the_release(releases):
+    item, = to_items([{**releases[0], "date_added": 123}])
+    assert item.date_added is None
+
+
 def test_missing_date_added_becomes_none():
     items_ = to_items([{
         "id": 1,

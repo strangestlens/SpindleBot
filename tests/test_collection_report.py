@@ -193,12 +193,19 @@ def test_absent_sort_keys_render_empty_not_none():
 
 
 @pytest.mark.parametrize("stamp", [
+    "2026-01-01T01:00:00+01:60", "2026-01-01T01:00:00-0261",
     "2026-02-30T00:00:00Z", "2026-02-29T00:00:00Z",
     "2026-04-31T00:00:00Z", "2026-13-01T00:00:00Z", "not-a-date",
 ])
 def test_impossible_or_invalid_added_dates_have_no_sort_timestamp(stamp):
     page = render_html(_report(_match(_item(date_added=stamp))))
     assert 'data-added-utc=""' in page
+
+
+def test_all_invalid_dates_default_to_artist():
+    page = render_html(_report(_match(_item(date_added="bad")), _match(_item())))
+    assert '<option value="artist" selected>' in page
+    assert '<option value="added"' not in page
 
 
 def test_added_sort_timestamp_accounts_for_offsets_and_valid_leap_days():

@@ -10,6 +10,7 @@ pages are the same tool wearing the same clothes.
 from __future__ import annotations
 
 import html
+import re
 import time
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -345,7 +346,12 @@ def _date_added_timestamp(value: str | None) -> str:
     every machine. datetime rejects impossible calendar dates rather than
     rolling them into the following month as JavaScript's Date.parse can do.
     """
-    if not value:
+    # fromisoformat normalizes malformed offsets such as +01:60.
+    if not value or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+        r"(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:[.][0-9]+)?)?"
+        r"(?:Z|[+-][0-9]{2}:?[0-5][0-9])?)?", value
+    ):
         return ""
     try:
         stamp = datetime.fromisoformat(value)
@@ -485,7 +491,7 @@ def render_html(
     # A sort option that can't order anything is worse than one that isn't
     # offered: date_added and year are source-dependent, and a hand-written
     # fixture shelf usually carries neither.
-    has_dates = any(m.item.date_added for m in report.matches)
+    has_dates = any(_date_added_timestamp(m.item.date_added) for m in report.matches)
     default_sort = "added" if has_dates else "artist"
     sort_options = [("artist", "Artist"), ("title", "Album")]
     if has_dates:
