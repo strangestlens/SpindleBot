@@ -52,6 +52,8 @@ class CoreConfig:
     db_path: Path       # SpindleBot's own SQLite system-of-record DB
     min_copies: int = 1  # retention floor: refuse to drop a content below this many retention copies
     auto_sync_on_import: bool = False  # after a successful import, auto-run the mount-sync (opt-in; slows imports)
+    snapshot_dir: Optional[Path] = None
+    snapshot_keep: int = 7
 
 
 @dataclass
@@ -227,6 +229,8 @@ def load() -> SpindleBotConfig:
             )
         ),
         db_path=_expand(c.get("db_path", "~/.config/spindlebot/spindlebot.db")),
+        snapshot_dir=_expand(c["snapshot_dir"]) if c.get("snapshot_dir") else None,
+        snapshot_keep=c.get("snapshot_keep", 7),
         min_copies=max(1, int(c.get("min_copies", 1))),
         auto_sync_on_import=_env_truthy(
             "SPINDLEBOT_AUTO_SYNC_ON_IMPORT",

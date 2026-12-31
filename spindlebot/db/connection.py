@@ -30,3 +30,17 @@ def open_db(db_path: str | Path) -> sqlite3.Connection:
     conn = connect(db_path)
     migrate(conn)
     return conn
+
+
+def copy_database(source: Path, destination: Path) -> None:
+    """Copy committed pages (including WAL) to a private, empty staging file."""
+    from contextlib import closing
+
+    from spindlebot.db.repositories.backup_repo import validate
+
+    uri = source.absolute().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as reader, closing(sqlite3.connect(destination)) as dest:
+        reader.backup(dest)
+        if dest.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+            raise ValueError("Could not make a standalone database")
+        validate(dest)

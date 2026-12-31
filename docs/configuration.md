@@ -47,6 +47,11 @@ on, the import checks whether the retention destination is mounted and invokes
 `music-sync.sh` if so. A sync failure there is logged, never promoted to an
 import failure.
 
+Set `snapshot_dir` to an existing, dedicated absolute directory to enable
+[database snapshots](operations.md#database-snapshots). The default is disabled.
+Use a separate directory per database. `snapshot_keep` is a positive integer
+(default 7) counting successful snapshots. Scheduling is separate.
+
 ## `[tools]`
 
 Absolute paths to `beet`, `python`, and `mpv`, plus the beets DB and beets

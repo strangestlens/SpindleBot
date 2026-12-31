@@ -23,6 +23,11 @@ duplicates_dir = "~/Library/Application Support/SpindleBot/Duplicates"  # rips a
 # Env override: SPINDLEBOT_AUTO_SYNC_ON_IMPORT
 auto_sync_on_import = false
 
+# Optional database snapshots. Create a dedicated folder on a separate drive
+# before running python3 -m spindlebot backup. Scheduling is separate.
+# snapshot_dir = "/Volumes/Backup/SpindleBot"
+# snapshot_keep = 7
+
 [tools]
 beet         = "/opt/homebrew/bin/beet"
 python       = "/opt/homebrew/bin/python3"
